@@ -1,4 +1,4 @@
-/* Magazzino digitale – versione mk1.0
+/* Magazzino digitale – versione mk1.1
  * Web app senza server. I dati stanno in file JSON + foto:
  *   - modalità "cartella": in una cartella del PC (Chrome/Edge)
  *   - modalità "browser": nella memoria del browser (anche iPhone)
@@ -6,7 +6,7 @@
  */
 'use strict';
 
-const VERSIONE_APP = 'mk1.0';
+const VERSIONE_APP = 'mk1.1';
 const FORMATO_DATI = 4; // v4: legenda posizioni, data produzione, archivio · v2: flag "registrato" sugli scarichi · v3: lista Clienti, stato app (manutenzione), valori grezzi nelle modifiche
 
 // ---------------------------------------------------------------- utilità
@@ -245,16 +245,19 @@ const ArchivioSharePoint = {
   nome: 'SharePoint',
   cartella: null, // { driveId, itemId, nome }
   url(percorso) { return `/drives/${this.cartella.driveId}/items/${this.cartella.itemId}:/${percorso.split('/').map(encodeURIComponent).join('/')}:`; },
-  info(percorso) { return graph('GET', this.url(percorso) + '?$select=id,name,eTag,size,@microsoft.graph.downloadUrl'); },
+  // senza $select: così SharePoint restituisce anche l'indirizzo temporaneo di download
+  info(percorso) { return graph('GET', this.url(percorso)); },
   async leggiFile(percorso) {
     const i = await this.info(percorso);
     if (!i) return null;
-    const r = await fetch(i['@microsoft.graph.downloadUrl']); // indirizzo temporaneo già autorizzato
-    if (!r.ok) throw new Error('Download non riuscito (' + r.status + ')');
+    const u = i['@microsoft.graph.downloadUrl'];
+    const r = u ? await fetch(u) // indirizzo temporaneo già autorizzato
+                : await graph('GET', this.url(percorso) + '/content', { risposta: 'grezza' });
+    if (!r || !r.ok) throw new Error('Download non riuscito (' + (r ? r.status : 404) + ')');
     return r.blob();
   },
   async leggiJSON(nome) { const b = await this.leggiFile(nome); return b ? JSON.parse(await b.text()) : null; },
-  async impronta(nome) { const i = await this.info(nome); return i ? i.eTag : ''; },
+  async impronta(nome) { const i = await graph('GET', this.url(nome) + '?$select=eTag'); return i ? i.eTag : ''; },
   scriviJSON(nome, obj) { return this.scriviFile(nome, new Blob([JSON.stringify(obj, null, 2)], { type: 'application/json' })); },
   async scriviFile(percorso, blob) {
     if (blob.size <= 4 * 1024 * 1024) return graph('PUT', this.url(percorso) + '/content', { corpo: blob, tipo: blob.type || 'application/octet-stream' });
