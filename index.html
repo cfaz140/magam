@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#252850">
+<title>Magazzino digitale</title>
+<meta name="robots" content="noindex, nofollow">
+<meta name="apple-mobile-web-app-title" content="AM Magazzino">
+<meta name="application-name" content="AM Magazzino">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="img/icona-180.png">
+<link rel="icon" type="image/png" sizes="192x192" href="img/icona-192.png">
+<link rel="stylesheet" href="stile.css">
+</head>
+<body>
+<header id="barra">
+  <a href="#/home" class="marchio senza-logo" title="Home">
+    <img class="logo nascosto" id="logo-azienda" alt="">
+    <img class="sottotitolo" src="img/scritta-magazzino-digitale.svg" alt="Magazzino digitale">
+  </a>
+  <div class="destra">
+    <div id="stato-utente"></div>
+    <button id="apri-menu" class="hamburger" aria-label="Menu" aria-controls="cassetto"><i></i><i></i><i></i></button>
+  </div>
+</header>
+<nav id="menu"></nav>
+<div id="velo" class="nascosto"></div>
+<aside id="cassetto" aria-hidden="true"></aside>
+<main id="contenuto"><p class="vuoto">Caricamento…</p></main>
+<footer id="piede-app" class="nascosto"><a href="#" id="apri-legenda">Legenda posizioni</a><div id="versione-app"></div></footer>
+<div id="modale" class="nascosto"><div class="finestra" id="modale-corpo"></div></div>
+<div id="avviso" class="nascosto"></div>
+<script src="config.js"></script>
+<script src="lib/msal-browser.min.js"></script>
+<script src="lib/exceljs.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

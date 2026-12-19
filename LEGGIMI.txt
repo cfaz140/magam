@@ -1,0 +1,30 @@
+MAGAZZINO DIGITALE – VERSIONE mk1.0
+====================================
+
+App web per l'inventario di magazzino. Gira nel browser (PC, iPhone, Android) e si
+può installare sulla schermata Home. Non ha un server: i dati stanno in una cartella
+SharePoint e si leggono con l'account Microsoft di lavoro.
+
+FILE
+  index.html            pagina dell'app
+  app.js, stile.css     codice e grafica
+  config.js             configurazione dell'accesso Microsoft (ID applicazione e directory)
+  accedi.html           pagina di ritorno dall'accesso Microsoft
+  manifest.webmanifest  nome e icone per l'installazione sulla schermata Home
+  img/                  icone dell'app e scritta "Magazzino digitale"
+  lib/                  librerie: ExcelJS (export) e MSAL (accesso Microsoft), licenza MIT
+
+DATI (nella cartella SharePoint, non qui)
+  inventario.json, movimenti.json, impostazioni.json, cancellati.json
+  foto/NNNN.jpg e foto/miniature/NNNN.jpg
+  risorse/logo.svg      logo mostrato nella barra dopo l'accesso
+
+PRIMO USO SU OGNI DISPOSITIVO
+  1. "Accedi con Microsoft" con l'account di lavoro.
+  2. Incollare il link della cartella SharePoint dei dati (una volta per dispositivo;
+     su iPhone va rifatto anche nell'app installata sulla schermata Home).
+  3. Scegliere l'operatore.
+
+MODALITÀ SVILUPPO
+  Aggiungendo ?sviluppo all'indirizzo (index.html?sviluppo) l'app usa una cartella del PC
+  invece di SharePoint (Chrome o Edge). Serve per le prove e i test automatici.
