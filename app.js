@@ -1,4 +1,4 @@
-/* Magazzino digitale – versione mk1.1
+/* Magazzino digitale – versione mk1.2
  * Web app senza server. I dati stanno in file JSON + foto:
  *   - modalità "cartella": in una cartella del PC (Chrome/Edge)
  *   - modalità "browser": nella memoria del browser (anche iPhone)
@@ -6,8 +6,8 @@
  */
 'use strict';
 
-const VERSIONE_APP = 'mk1.1';
-const FORMATO_DATI = 4; // v4: legenda posizioni, data produzione, archivio · v2: flag "registrato" sugli scarichi · v3: lista Clienti, stato app (manutenzione), valori grezzi nelle modifiche
+const VERSIONE_APP = 'mk1.2';
+const FORMATO_DATI = 5; // v5: più foto per articolo (fotoAltre) · v4: legenda posizioni, data produzione, archivio · v2: flag "registrato" sugli scarichi · v3: lista Clienti, stato app (manutenzione), valori grezzi nelle modifiche
 
 // ---------------------------------------------------------------- utilità
 const $ = (s, el = document) => el.querySelector(s);
@@ -137,6 +137,27 @@ const ArchivioCartella = {
   scriviJSON(nome, obj) { return this.scriviFile(nome, new Blob([JSON.stringify(obj, null, 2)], { type: 'application/json' })); },
   // Impronta del file: data di modifica + dimensione (con SharePoint sarà l'eTag)
   async impronta(nome) { const f = await this.leggiFile(nome); return f ? f.lastModified + '-' + f.size : ''; },
+  async impronte(nomi) { const r = {}; for (const n of nomi) r[n] = await this.impronta(n); return r; },
+  // Lettura dei file dati con la loro impronta (presa dallo stesso file letto)
+  async leggiDati(nomi) {
+    const r = {};
+    for (const n of nomi) { const f = await this.leggiFile(n); r[n] = f ? { obj: JSON.parse(await f.text()), impronta: f.lastModified + '-' + f.size } : { obj: null, impronta: '' }; }
+    return r;
+  },
+  // Scrittura solo se il file non è cambiato (come If-Match di SharePoint); restituisce la nuova impronta
+  async scriviJSONSe(nome, obj, seImpronta) {
+    if (seImpronta && (await this.impronta(nome)) !== seImpronta) throw new ErroreConflitto();
+    await this.scriviJSON(nome, obj);
+    return this.impronta(nome);
+  },
+  // Sposta un file in un'altra cartella (crea la cartella se manca)
+  async sposta(percorso, cartellaDest, nuovoNome) {
+    const f = await this.leggiFile(percorso); if (!f) return false;
+    await this.scriviFile(cartellaDest + '/' + nuovoNome, f);
+    const parti = percorso.split('/'); const nome = parti.pop();
+    await (await this.cartella(parti, false)).removeEntry(nome);
+    return true;
+  },
 };
 
 let archivio = null;
@@ -144,16 +165,19 @@ let archivio = null;
 // ---------------------------------------------------------------- stato
 const S = { articoli: [], movimenti: [], imp: null, operatore: null };
 
-async function caricaTutto() {
-  const inv = await archivio.leggiJSON('inventario.json');
-  const mov = await archivio.leggiJSON('movimenti.json');
-  const imp = await archivio.leggiJSON('impostazioni.json');
+// R-86 · i tre file si leggono insieme; l'impronta di ognuno viene dalla stessa lettura.
+// seAncoraPossibile (aggiornamento in sottofondo): se nel frattempo è cambiato qualcosa, i dati letti si scartano.
+async function caricaTutto(seAncoraPossibile) {
+  const d = await archivio.leggiDati(FILE_DATI);
+  const inv = d['inventario.json'].obj, mov = d['movimenti.json'].obj, imp = d['impostazioni.json'].obj;
   if (!inv || !imp) throw new Error('Nella cartella scelta mancano inventario.json o impostazioni.json');
+  if (seAncoraPossibile && !seAncoraPossibile()) return false;
   S.articoli = inv.articoli || [];
   S.movimenti = (mov && mov.movimenti) || [];
   S.imp = imp;
-  await memorizzaImpronte();
+  for (const n of FILE_DATI) impronte[n] = d[n].impronta;
   await aggiornaFormatoDati(mov ? (mov.versione || 1) : FORMATO_DATI);
+  return true;
 }
 
 // Aggiorna i file scritti da versioni precedenti dell'app al formato attuale.
@@ -227,14 +251,16 @@ const Accesso = {
 };
 
 // Chiamata a Microsoft Graph con nuovi tentativi per limiti di traffico e server occupato
-async function graph(metodo, percorso, { corpo, tipo, risposta = 'json' } = {}) {
+async function graph(metodo, percorso, { corpo, tipo, risposta = 'json', intestazioni = {} } = {}) {
   for (let t = 0; ; t++) {
     const r = await fetch(percorso.startsWith('http') ? percorso : GRAPH + percorso, {
       method: metodo, body: corpo,
-      headers: Object.assign({ Authorization: 'Bearer ' + await Accesso.token() }, tipo ? { 'Content-Type': tipo } : {}),
+      headers: Object.assign({ Authorization: 'Bearer ' + await Accesso.token() }, tipo ? { 'Content-Type': tipo } : {}, intestazioni),
     });
     if ([429, 503, 504].includes(r.status) && t < 4) { await pausa((Number(r.headers.get('Retry-After')) || 2 ** t) * 1000); continue; }
     if (r.status === 404) return null;
+    if (r.status === 412) throw new ErroreConflitto(); // R-86 · il file è cambiato nel frattempo (If-Match)
+    if (r.status === 409) throw Object.assign(new Error('Conflitto su SharePoint (409)'), { stato: 409 });
     if (r.status === 401 || r.status === 403) throw new Error('Permessi insufficienti sulla cartella SharePoint (' + r.status + ')');
     if (!r.ok) throw new Error('SharePoint ha risposto con errore ' + r.status);
     return risposta === 'json' ? r.json() : r;
@@ -258,6 +284,52 @@ const ArchivioSharePoint = {
   },
   async leggiJSON(nome) { const b = await this.leggiFile(nome); return b ? JSON.parse(await b.text()) : null; },
   async impronta(nome) { const i = await graph('GET', this.url(nome) + '?$select=eTag'); return i ? i.eTag : ''; },
+  // R-86 · elenco dei file della cartella in una sola richiesta
+  async elenco(conDownload) {
+    const r = await graph('GET', `/drives/${this.cartella.driveId}/items/${this.cartella.itemId}/children?$top=999` + (conDownload ? '' : '&$select=name,eTag'));
+    return new Map(((r && r.value) || []).map(i => [i.name, i]));
+  },
+  async impronte(nomi) { const e = await this.elenco(false); return Object.fromEntries(nomi.map(n => [n, e.has(n) ? e.get(n).eTag : ''])); },
+  // Prima l'elenco (eTag), poi i contenuti in parallelo: se un file cambia nel frattempo, l'eTag
+  // ricordato è quello vecchio e il cambiamento viene comunque notato (mai il contrario).
+  async leggiDati(nomi) {
+    const e = await this.elenco(true);
+    const voci = await Promise.all(nomi.map(async n => {
+      const i = e.get(n); if (!i) return [n, { obj: null, impronta: '' }];
+      const u = i['@microsoft.graph.downloadUrl'];
+      const r = u ? await fetch(u) : await graph('GET', this.url(n) + '/content', { risposta: 'grezza' });
+      if (!r || !r.ok) throw new Error('Download non riuscito (' + (r ? r.status : 404) + ')');
+      return [n, { obj: JSON.parse(await r.text()), impronta: i.eTag }];
+    }));
+    return Object.fromEntries(voci);
+  },
+  // Scrittura con If-Match: SharePoint la rifiuta se il file è cambiato. Restituisce il nuovo eTag.
+  async scriviJSONSe(nome, obj, seImpronta) {
+    const blob = new Blob([JSON.stringify(obj, null, 2)], { type: 'application/json' });
+    const i = await graph('PUT', this.url(nome) + '/content', { corpo: blob, tipo: 'application/json', intestazioni: seImpronta ? { 'If-Match': seImpronta } : {} });
+    return i && i.eTag ? i.eTag : this.impronta(nome);
+  },
+  // Cartella (anche annidata) dentro quella collegata: la crea se manca e ne restituisce l'id
+  async assicuraCartella(percorso) {
+    let padre = this.cartella.itemId, fatto = [];
+    for (const parte of percorso.split('/')) {
+      fatto.push(parte);
+      let i = await this.info(fatto.join('/'));
+      if (!i) {
+        try { i = await graph('POST', `/drives/${this.cartella.driveId}/items/${padre}/children`, { corpo: JSON.stringify({ name: parte, folder: {}, '@microsoft.graph.conflictBehavior': 'fail' }), tipo: 'application/json' }); }
+        catch (e) { if (e.stato !== 409) throw e; i = await this.info(fatto.join('/')); } // creata nel frattempo
+      }
+      padre = i.id;
+    }
+    return padre;
+  },
+  // Sposta un file (senza cancellarlo) in un'altra cartella
+  async sposta(percorso, cartellaDest, nuovoNome) {
+    const i = await this.info(percorso); if (!i) return false;
+    const dest = await this.assicuraCartella(cartellaDest);
+    await graph('PATCH', `/drives/${this.cartella.driveId}/items/${i.id}`, { corpo: JSON.stringify({ parentReference: { id: dest }, name: nuovoNome }), tipo: 'application/json' });
+    return true;
+  },
   scriviJSON(nome, obj) { return this.scriviFile(nome, new Blob([JSON.stringify(obj, null, 2)], { type: 'application/json' })); },
   async scriviFile(percorso, blob) {
     if (blob.size <= 4 * 1024 * 1024) return graph('PUT', this.url(percorso) + '/content', { corpo: blob, tipo: blob.type || 'application/octet-stream' });
@@ -306,19 +378,28 @@ async function caricaMarchio() {
 class ErroreManutenzione extends Error { constructor() { super('App in manutenzione'); this.manutenzione = true; } }
 // Operazione interrotta: la finestra con la spiegazione è già stata mostrata
 class ErroreGestito extends Error { constructor(m) { super(m); this.gestito = true; } }
+// R-86 · scrittura rifiutata perché il file è stato cambiato da un altro dispositivo
+class ErroreConflitto extends Error { constructor() { super('File modificato da un altro dispositivo'); this.conflitto = true; } }
 
 // R-82 · Modifiche fatte da un altro dispositivo (o da un'altra finestra).
 // Si ricorda l'impronta dei file letti; prima di ogni salvataggio si controlla che non siano cambiati.
 const FILE_DATI = ['inventario.json', 'movimenti.json', 'impostazioni.json'];
 const impronte = {};
-async function memorizzaImpronte() { for (const n of FILE_DATI) impronte[n] = await archivio.impronta(n); }
+// R-86 · un'unica richiesta per le impronte dei tre file
 async function fileCambiati() {
-  const c = [];
-  for (const n of FILE_DATI) { try { if ((await archivio.impronta(n)) !== impronte[n]) c.push(n); } catch (e) { /* rete: si riprova al salvataggio */ } }
-  return c;
+  try { const ora = await archivio.impronte(FILE_DATI); return FILE_DATI.filter(n => ora[n] !== impronte[n]); }
+  catch (e) { return []; } // rete: al salvataggio protegge comunque il controllo di SharePoint (If-Match)
 }
 async function verificaConflitti() {
-  if (!(await fileCambiati()).length) return;
+  const c = await fileCambiati();
+  if (c.length) await conflitto(c);
+}
+// Dati cambiati altrove: se l'app è stata sospesa mostra la manutenzione, altrimenti ricarica e avvisa.
+async function conflitto(cambiati = FILE_DATI) {
+  if (!isAdmin() && cambiati.includes('impostazioni.json')) {
+    let imp = null; try { imp = await archivio.leggiJSON('impostazioni.json'); } catch (e) { /* si prosegue */ }
+    if (imp && imp.appAttiva === false) { S.imp = imp; mostraManutenzione(); throw new ErroreManutenzione(); }
+  }
   await caricaTutto();
   await modale(`<h1>Dati modificati da un altro dispositivo</h1>
     <p>Nel frattempo i dati sono stati modificati da un altro dispositivo o da un'altra finestra dell'app.</p>
@@ -327,19 +408,37 @@ async function verificaConflitti() {
   mostra();
   throw new ErroreGestito('Conflitto con un altro dispositivo');
 }
-// Se i dati sono cambiati altrove, li ricarica (al cambio di schermata e quando si torna sull'app)
-async function aggiornaSeCambiati() {
-  if (!archivio || !S.imp || !(await fileCambiati()).length) return false;
-  await caricaTutto();
-  avviso('Dati aggiornati: sono stati modificati da un altro dispositivo');
-  return true;
-}
+// R-86 · Controllo in sottofondo (al cambio di schermata e quando si torna sull'app): la schermata
+// compare subito; se i dati sono cambiati altrove si ricaricano, ma solo nelle schermate di consultazione,
+// senza finestre aperte, campi in modifica o salvataggi in corso. Nelle altre si lascia il controllo al salvataggio.
 const ROTTE_LETTURA = ['', 'home', 'ricerca', 'tabella', 'registro', 'riordino', 'scarichi', 'articolo', 'statistiche'];
-document.addEventListener('visibilitychange', async () => {
-  if (document.visibilityState !== 'visible' || inManutenzione) return;
-  if (!$('#modale').classList.contains('nascosto') || $('#finestra') || $('#ritaglio')) return;
-  if (await aggiornaSeCambiati() && ROTTE_LETTURA.includes(location.hash.slice(2).split('/')[0])) mostra();
-});
+const rottaCorrente = () => location.hash.slice(2).split('/')[0];
+let salvataggiInCorso = 0, controlloInCorso = false;
+function puoAggiornare() {
+  const f = document.activeElement;
+  return salvataggiInCorso === 0 && !inManutenzione && ROTTE_LETTURA.includes(rottaCorrente()) &&
+    $('#modale').classList.contains('nascosto') && !$('#finestra') && !$('#ritaglio') && !$('#galleria') &&
+    !(f && $('#contenuto').contains(f) && /^(INPUT|SELECT|TEXTAREA)$/.test(f.tagName));
+}
+async function controllaInSottofondo() {
+  if (controlloInCorso || !archivio || !S.imp || inManutenzione) return;
+  controlloInCorso = true;
+  try {
+    const prima = Object.assign({}, impronte);
+    const c = await fileCambiati();
+    if (!c.length) return;
+    if (c.includes('impostazioni.json') && !isAdmin()) {
+      const imp = await archivio.leggiJSON('impostazioni.json');
+      if (imp && imp.appAttiva === false) { if (!salvataggiInCorso) { S.imp.appAttiva = false; mostraManutenzione(); } return; }
+    }
+    if (!puoAggiornare()) return;
+    if (!await caricaTutto(() => puoAggiornare() && FILE_DATI.every(n => impronte[n] === prima[n]))) return;
+    avviso('Dati aggiornati: sono stati modificati da un altro dispositivo');
+    await disegnaRotta(true);
+  } catch (e) { console.error(e); }
+  finally { controlloInCorso = false; }
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') controllaInSottofondo(); });
 
 // R-77 · Salvataggio con rete instabile: se non riesce si può riprovare; annullando si ricaricano i dati.
 async function conRiprova(fn, cosa) {
@@ -347,6 +446,7 @@ async function conRiprova(fn, cosa) {
     try { return await fn(); }
     catch (e) {
       if (e.manutenzione || e.gestito) throw e;
+      if (e.conflitto) await conflitto(); // R-86 · SharePoint ha rifiutato la scrittura: il file era cambiato
       console.error(e);
       const r = await modale(`<h1>Salvataggio non riuscito</h1>
         <p>Non sono riuscito a salvare <b>${esc(cosa)}</b>. Controlla la connessione e riprova.</p>
@@ -360,16 +460,33 @@ async function conRiprova(fn, cosa) {
     }
   }
 }
+// R-86 · Salvataggio di un file dati: un controllo (una richiesta) e poi la scrittura con If-Match,
+// così SharePoint rifiuta la scrittura se il file è cambiato anche nell'ultimo istante.
 async function scrivi(nome, obj) {
-  if (FILE_DATI.includes(nome)) await verificaConflitti();
-  await conRiprova(() => archivio.scriviJSON(nome, obj), nome);
-  if (FILE_DATI.includes(nome)) impronte[nome] = await archivio.impronta(nome);
+  salvataggiInCorso++;
+  try {
+    if (!FILE_DATI.includes(nome)) return await conRiprova(() => archivio.scriviJSON(nome, obj), nome);
+    await verificaConflitti();
+    const testo = JSON.stringify(obj, null, 2);
+    impronte[nome] = await conRiprova(async () => {
+      try { return await archivio.scriviJSONSe(nome, obj, impronte[nome]); }
+      catch (e) {
+        if (!e.conflitto) throw e;
+        // dopo un "Riprova": il primo tentativo poteva essere riuscito senza che arrivasse la risposta
+        const f = await archivio.leggiFile(nome);
+        if (f && (await f.text()) === testo) return archivio.impronta(nome);
+        throw e;
+      }
+    }, nome);
+  } finally { salvataggiInCorso--; }
 }
-const scriviFileSicuro = (percorso, blob) => conRiprova(() => archivio.scriviFile(percorso, blob), percorso);
+async function scriviFileSicuro(percorso, blob) {
+  salvataggiInCorso++;
+  try { return await conRiprova(() => archivio.scriviFile(percorso, blob), percorso); } finally { salvataggiInCorso--; }
+}
+// Con l'app sospesa chi non è admin non scrive: lo stato aggiornato arriva dal controllo in scrivi()
 async function controllaScrittura() {
-  if (isAdmin()) return;
-  const imp = await archivio.leggiJSON('impostazioni.json');
-  if (imp && imp.appAttiva === false) { S.imp = imp; mostraManutenzione(); throw new ErroreManutenzione(); }
+  if (!isAdmin() && appSospesa()) { mostraManutenzione(); throw new ErroreManutenzione(); }
 }
 const salvaInventario = async () => { await controllaScrittura(); await scrivi('inventario.json', { versione: 1, articoli: S.articoli }); };
 const salvaMovimenti = async () => { await controllaScrittura(); await scrivi('movimenti.json', { versione: FORMATO_DATI, movimenti: S.movimenti }); };
@@ -507,20 +624,20 @@ function caricaImmagine(file) {
     img.src = u;
   });
 }
-async function ritagliaFoto(file) {
+async function ritagliaFoto(file, { titolo = '', multiplo = false } = {}) {
   let img;
   try { img = await caricaImmagine(file); } catch (e) { avviso(e.message, true); return null; }
   const iw = img.naturalWidth, ih = img.naturalHeight;
   return new Promise(risolvi => {
     const el = document.createElement('div');
     el.id = 'ritaglio';
-    el.innerHTML = `<div class="ritaglio-testa"><b>Inquadra la foto</b><span class="nota">Formato 3:2. Trascina per spostare, rotellina o due dita per ingrandire.</span></div>
+    el.innerHTML = `<div class="ritaglio-testa"><b>Inquadra la foto${titolo ? ' · ' + esc(titolo) : ''}</b><span class="nota">Formato 3:2. Trascina per spostare, rotellina o due dita per ingrandire.</span></div>
       <div class="ritaglio-area"><canvas></canvas></div>
       <div class="ritaglio-comandi">
         <label>Zoom <input type="range" id="rt-zoom" min="1" max="4" step="0.01" value="1"></label>
         <label>Raddrizza <input type="range" id="rt-angolo" min="-20" max="20" step="0.5" value="0"></label>
         <div class="azioni"><button id="rt-sx" title="Ruota a sinistra">↺ 90°</button><button id="rt-dx" title="Ruota a destra">↻ 90°</button>
-          <button id="rt-annulla">Annulla</button><button class="primario" id="rt-ok">Usa questa foto</button></div>
+          ${multiplo ? '<button id="rt-stop">Interrompi</button><button id="rt-annulla">Salta questa foto</button>' : '<button id="rt-annulla">Annulla</button>'}<button class="primario" id="rt-ok">Usa questa foto</button></div>
       </div>`;
     document.body.appendChild(el);
     const cv = el.querySelector('canvas'), ctx = cv.getContext('2d'), area = el.querySelector('.ritaglio-area');
@@ -568,9 +685,13 @@ async function ritagliaFoto(file) {
     el.querySelector('#rt-angolo').oninput = e => { fine = Number(e.target.value); limita(); disegnaSchermo(); };
     el.querySelector('#rt-sx').onclick = () => { quarti = (quarti + 3) % 4; limita(); disegnaSchermo(); };
     el.querySelector('#rt-dx').onclick = () => { quarti = (quarti + 1) % 4; limita(); disegnaSchermo(); };
-    const chiudi = r => { window.removeEventListener('resize', dimensiona); el.remove(); URL.revokeObjectURL(img.src); risolvi(r); };
+    let chiuso = false;
+    const chiudi = r => { if (chiuso) return; chiuso = true; window.removeEventListener('resize', dimensiona); el.remove(); URL.revokeObjectURL(img.src); risolvi(r); };
     el.querySelector('#rt-annulla').onclick = () => chiudi(null);
+    if (multiplo) el.querySelector('#rt-stop').onclick = () => chiudi('stop');
     el.querySelector('#rt-ok').onclick = () => {
+      if (chiuso) return;
+      el.querySelectorAll('.azioni button').forEach(b => b.disabled = true); // niente doppi tocchi mentre prepara la foto
       // risoluzione: i pixel originali che cadono nella cornice (massimo 4000 di larghezza)
       const ow = Math.max(300, Math.min(4000, Math.round(W / scala()))), oh = Math.round(ow / 1.5);
       const out = document.createElement('canvas'); out.width = ow; out.height = oh;
@@ -594,6 +715,66 @@ async function ingrandisciFoto(nome) {
   v.onclick = chiudi; document.addEventListener('keydown', esc_);
   document.body.appendChild(v);
 }
+// R-88 · Galleria a tutto schermo: copertina e altre foto. L'admin può cambiare la copertina ed eliminare foto.
+function apriGalleria(codice, inizio = 0) {
+  const a = trova(codice); if (!a) return;
+  let i = inizio, cambiato = false;
+  const g = document.createElement('div');
+  g.id = 'galleria';
+  document.body.appendChild(g);
+  const chiudi = () => { g.remove(); document.removeEventListener('keydown', tasti); if (cambiato) disegnaRotta(true); };
+  const vai_ = d => { const n = fotoDi(a).length; if (n > 1) { i = (i + d + n) % n; disegna(); } };
+  const tasti = e => { if ($('#modale').classList.contains('nascosto')) { if (e.key === 'Escape') chiudi(); if (e.key === 'ArrowRight') vai_(1); if (e.key === 'ArrowLeft') vai_(-1); } };
+  document.addEventListener('keydown', tasti);
+  const disegna = () => {
+    const foto = fotoDi(a), admin = isAdmin();
+    if (!foto.length) return chiudi();
+    i = Math.min(i, foto.length - 1);
+    const nome = foto[i];
+    g.innerHTML = `<div class="galleria-testa"><b>${esc(a.codice)} · ${esc(a.modello)}</b><button class="chiudi" id="g-chiudi" aria-label="Chiudi">×</button></div>
+      <div class="galleria-area">${foto.length > 1 ? '<button class="freccia sx" id="g-prec" aria-label="Foto precedente">‹</button>' : ''}
+        <img class="galleria-foto" id="g-foto" alt="Foto ${i + 1}">${foto.length > 1 ? '<button class="freccia dx" id="g-succ" aria-label="Foto successiva">›</button>' : ''}</div>
+      <div class="galleria-conta">${i + 1} / ${foto.length}${i === 0 ? ' · copertina' : ''}</div>
+      ${foto.length > 1 ? `<div class="galleria-striscia">${foto.map((f, j) => `<img data-foto="${esc(f)}" data-j="${j}" class="${j === i ? 'attiva' : ''}" alt="">`).join('')}</div>` : ''}
+      ${admin ? `<div class="galleria-azioni"><button id="g-copertina" ${i === 0 ? 'disabled' : ''}>Rendi copertina</button><button id="g-elimina" ${i === 0 ? 'disabled title="La copertina si cambia con Modifica o con Rendi copertina"' : ''}>Elimina foto</button></div>` : ''}`;
+    caricaImmagini(g);
+    const img = $('#g-foto', g);
+    urlFoto(nome, true).then(u => { if (img.isConnected && !img.dataset.grande) img.src = u || FOTO_ASSENTE; }); // prima la miniatura, subito
+    urlFoto(nome, false).then(u => { if (img.isConnected && u) { img.dataset.grande = '1'; img.src = u; } });
+    $('#g-chiudi', g).onclick = chiudi;
+    if ($('#g-prec', g)) $('#g-prec', g).onclick = () => vai_(-1);
+    if ($('#g-succ', g)) $('#g-succ', g).onclick = () => vai_(1);
+    const striscia = $('.galleria-striscia', g);
+    if (striscia) striscia.onclick = e => { const t = e.target.closest('[data-j]'); if (t) { i = Number(t.dataset.j); disegna(); } };
+    // scorrimento con il dito
+    const area = $('.galleria-area', g); let x0 = null;
+    area.onpointerdown = e => { x0 = e.clientX; };
+    area.onpointerup = e => { if (x0 !== null && Math.abs(e.clientX - x0) > 50) vai_(e.clientX < x0 ? 1 : -1); x0 = null; };
+    if ($('#g-copertina', g)) $('#g-copertina', g).onclick = () => azione(async () => {
+      const vecchia = a.foto;
+      a.fotoAltre = a.fotoAltre.map(n => n === nome ? vecchia : n).filter(Boolean);
+      a.foto = nome; a.modificato = oggiISO();
+      nuovoMovimento(a, { causale: 'Modifica dati', campo: 'foto', prima: '', dopo: 'copertina cambiata', nonAnnullabile: true });
+      await salvaInventario(); await salvaMovimenti();
+      i = 0; avviso('Copertina cambiata');
+    });
+    if ($('#g-elimina', g)) $('#g-elimina', g).onclick = () => azione(async () => {
+      if (!await conferma(`<h1>Eliminare questa foto?</h1><img class="foto-anteprima" src="${img.src}" alt=""><p class="nota">La foto viene tolta dall'articolo. Il file non viene cancellato: viene spostato nella cartella foto/eliminate.</p>`, 'Elimina')) return;
+      a.fotoAltre = a.fotoAltre.filter(n => n !== nome); a.modificato = oggiISO();
+      if (!a.fotoAltre.length) delete a.fotoAltre;
+      nuovoMovimento(a, { causale: 'Modifica dati', campo: 'foto', prima: '', dopo: 'tolta 1 altra foto', nonAnnullabile: true });
+      await salvaInventario(); await salvaMovimenti();
+      await spostaInEliminate([nome]);
+      avviso('Foto eliminata');
+    });
+  };
+  const azione = async fn => {
+    $$('.galleria-azioni button', g).forEach(b => b.disabled = true);
+    try { await fn(); cambiato = true; disegna(); }
+    catch (e) { g.remove(); document.removeEventListener('keydown', tasti); if (!e.gestito && !e.manutenzione) { console.error(e); avviso('Errore: ' + e.message, true); } }
+  };
+  disegna();
+}
 function creaMiniatura(file, lato = 400) {
   return new Promise((ok, ko) => {
     const img = new Image(); const u = URL.createObjectURL(file);
@@ -609,22 +790,50 @@ function creaMiniatura(file, lato = 400) {
     img.src = u;
   });
 }
-// Copia la foto (originale e miniatura) di un altro articolo con il nuovo codice
-async function copiaFoto(nomeSorgente, codice) {
-  const nome = codice + '.jpg';
+// Copia una foto (originale e miniatura) con un nuovo nome
+async function copiaFoto(nomeSorgente, nome) {
+  if (!/\.jpg$/.test(nome)) nome += '.jpg'; // dal codice: copertina 0001.jpg
   const orig = await archivio.leggiFile('foto/' + nomeSorgente), mini = await archivio.leggiFile('foto/miniature/' + nomeSorgente);
   if (orig) await scriviFileSicuro('foto/' + nome, orig);
   if (mini) await scriviFileSicuro('foto/miniature/' + nome, mini);
   dimenticaFoto(nome);
   return orig ? nome : '';
 }
-async function salvaFoto(codice, file) {
-  const nome = codice + '.jpg';
+async function salvaFoto(nome, file) {
+  if (!/\.jpg$/.test(nome)) nome += '.jpg';
   const mini = await creaMiniatura(file);
   await scriviFileSicuro('foto/' + nome, file);
   await scriviFileSicuro('foto/miniature/' + nome, mini);
   dimenticaFoto(nome);
   return nome;
+}
+// R-88 · Altre foto dell'articolo: 0001_1.jpg, 0001_2.jpg… I numeri non si riusano mai (fotoNumero).
+const fotoDi = a => [a.foto, ...(a.fotoAltre || [])].filter(Boolean);
+function nomeAltraFoto(a) {
+  const usati = fotoDi(a).map(n => (n.match(/_(\d+)\.jpg$/) || [])[1]).filter(Boolean).map(Number);
+  a.fotoNumero = Math.max(a.fotoNumero || 0, ...usati) + 1;
+  return `${a.codice}_${a.fotoNumero}.jpg`;
+}
+// Le foto tolte non si cancellano: si spostano in foto/eliminate (con data e ora nel nome)
+async function spostaInEliminate(nomi) {
+  for (const nome of nomi) {
+    if (S.articoli.some(x => fotoDi(x).includes(nome))) continue; // usata da un altro articolo
+    const nuovo = nome.replace(/\.jpg$/, '') + '_' + adessoISO().replace(/[-:]/g, '').replace('T', '-') + '.jpg';
+    salvataggiInCorso++;
+    try {
+      await archivio.sposta('foto/' + nome, 'foto/eliminate', nuovo);
+      await archivio.sposta('foto/miniature/' + nome, 'foto/eliminate/miniature', nuovo);
+    } catch (e) { console.error(e); avviso(`Foto tolta, ma non sono riuscito a spostare il file ${nome} in foto/eliminate`, true); }
+    finally { salvataggiInCorso--; }
+    dimenticaFoto(nome);
+  }
+}
+// Carica una serie di foto una dopo l'altra, con l'avanzamento
+async function caricaAltreFoto(a, blobs, copie = []) {
+  const tot = blobs.length + copie.length; let k = 0; const nomi = [];
+  for (const src of copie) { avviso(`Copia foto ${++k} di ${tot}…`); const n = await copiaFoto(src, nomeAltraFoto(a)); if (n) nomi.push(n); }
+  for (const b of blobs) { avviso(`Caricamento foto ${++k} di ${tot}…`); nomi.push(await salvaFoto(nomeAltraFoto(a), b)); }
+  return nomi;
 }
 
 // ---------------------------------------------------------------- campi
@@ -800,18 +1009,25 @@ function mostraManutenzione() {
 }
 window.addEventListener('unhandledrejection', e => { if (e.reason && (e.reason.manutenzione || e.reason.gestito)) e.preventDefault(); });
 
+// R-86 · la schermata si disegna subito con i dati già in memoria; i controlli vanno in sottofondo
 async function mostra() {
   if (!archivio) return;
   apriCassetto(false);
-  if (!await controllaStato()) return;
-  await aggiornaSeCambiati();
+  if (inManutenzione) { if (!await controllaStato()) return; }
+  else if (appSospesa() && !isAdmin()) return mostraManutenzione();
+  window.scrollTo(0, 0);
+  await disegnaRotta(false);
+  controllaInSottofondo();
+}
+async function disegnaRotta(mantieniPosizione) {
+  const y = window.scrollY;
   const [nome, ...arg] = location.hash.slice(2).split('/');
   const f = ROTTE[nome || 'home'] || ROTTE.home;
   aggiornaBarra();
-  window.scrollTo(0, 0);
   try { await f(...arg.map(decodeURIComponent)); }
   catch (e) { if (e.manutenzione || e.gestito) return; console.error(e); $('#contenuto').innerHTML = `<div class="riquadro"><b>Errore:</b> ${esc(e.message)}</div>`; }
   if (appSospesa() && isAdmin()) $('#contenuto').insertAdjacentHTML('afterbegin', '<div class="striscia-sospesa">App sospesa: gli operatori vedono la schermata di manutenzione. Riattivala da Impostazioni.</div>');
+  if (mantieniPosizione) window.scrollTo(0, y);
 }
 
 // ---------------------------------------------------------------- 1. Home
@@ -928,7 +1144,8 @@ ROTTE.articolo = async codice => {
     ${a.archiviato ? `<div class="riquadro striscia-archivio">Articolo archiviato il ${fmtGiorno(a.archiviatoIl)}${a.archiviatoDa ? ` da ${esc(a.archiviatoDa)}` : ''}. Non compare nell'inventario.<div class="azioni"><button class="primario" id="b-ripristina">Ripristina</button></div></div>` : ''}
     ${!a.archiviato && inAllarme(a) ? `<div class="riquadro avviso-scorta">Da riacquistare: ${fmtNum(a.quantita)} ${esc(a.um)} rimasti${admin ? `, soglia ${fmtNum(a.soglia)}` : ''}</div>` : ''}
     <div class="scheda">
-      <div>${a.foto ? `<img class="grande" data-foto="${esc(a.foto)}" data-grande="1" id="foto-grande" alt="">` : `<img class="grande" src="${FOTO_ASSENTE}" alt="Nessuna foto">`}</div>
+      <div>${a.foto ? `<img class="grande" data-foto="${esc(a.foto)}" data-grande="1" id="foto-grande" alt="">` : `<img class="grande" src="${FOTO_ASSENTE}" alt="Nessuna foto">`}
+        ${(a.fotoAltre || []).length ? `<button class="larga" id="b-altre-foto">Altre foto (${a.fotoAltre.length})</button>` : ''}</div>
       <div class="riquadro"><dl class="campi">${righe}
         ${admin ? `<dt>Totale costo</dt><dd>${a.costo == null ? '/' : fmtEuro(a.costo * a.quantita)}</dd><dt>Totale valore</dt><dd>${a.valore == null ? '/' : fmtEuro(a.valore * a.quantita)}</dd>` : ''}
         <dt>Aggiunto</dt><dd>${esc(vuoto(fmtGiorno(a.creato)))}</dd><dt>Modificato</dt><dd>${esc(vuoto(fmtGiorno(a.modificato)))}</dd></dl></div>
@@ -945,7 +1162,8 @@ ROTTE.articolo = async codice => {
     <h2>Ultimi movimenti</h2>${tabellaMovimenti(movs, false)}`;
   await caricaImmagini();
   const g = $('#foto-grande');
-  if (g) g.onclick = () => ingrandisciFoto(a.foto);
+  if (g) g.onclick = () => (a.fotoAltre || []).length ? apriGalleria(a.codice, 0) : ingrandisciFoto(a.foto);
+  if ($('#b-altre-foto')) $('#b-altre-foto').onclick = () => apriGalleria(a.codice, 1);
   if ($('#b-archivia')) $('#b-archivia').onclick = () => archiviaArticolo(a);
   if ($('#b-ripristina')) $('#b-ripristina').onclick = () => ripristinaArticolo(a);
 };
@@ -978,45 +1196,80 @@ ROTTE.modifica = codice => formArticolo(trova(codice));
 function formArticolo(a, sorgente = null) {
   if (!soloAdmin()) return;
   const nuovo = !a;
-  // "Aggiungi articolo simile": tutti i dati della sorgente (foto compresa), quantità vuota
+  // "Aggiungi articolo simile": tutti i dati della sorgente (foto comprese), quantità vuota
   const base = a || (sorgente ? Object.assign({}, sorgente, { quantita: null }) : { vendibile: null, pubblicato: (S.imp.liste.pubblicato || []).includes('Non pubblicato') ? 'Non pubblicato' : '', allarme: false });
   const fotoSorgente = sorgente && sorgente.foto ? sorgente.foto : null;
   const campi = CAMPI.filter(c => !(c.k === 'quantita' && !nuovo));
+  // R-88 · altre foto: quelle già salvate (o da copiare dall'articolo sorgente) e quelle nuove, già ritagliate
+  const altre = { esistenti: [...((a || sorgente || {}).fotoAltre || [])], tolte: [], nuove: [] };
+  const copertinaAttuale = nuovo ? fotoSorgente : a.foto;
   $('#contenuto').innerHTML = `
     <h1>${nuovo ? (sorgente ? `Nuovo articolo simile a ${esc(sorgente.codice)}` : 'Nuovo articolo') : `Modifica ${esc(a.codice)}`}</h1>
-    ${sorgente ? `<p class="nota">Dati copiati da ${esc(sorgente.codice)} · ${esc(sorgente.marca)} ${esc(sorgente.modello)}. Inserisci la quantità e cambia i campi diversi.</p>` : ''}
+    ${sorgente ? `<p class="nota">Dati e foto copiati da ${esc(sorgente.codice)} · ${esc(sorgente.marca)} ${esc(sorgente.modello)}. Inserisci la quantità e cambia i campi diversi.</p>` : ''}
     <div class="riquadro"><div class="griglia-form">
       ${campi.map(c => `<div><label>${esc(c.l)} ${c.obbl ? '<span class="obbl">*</span>' : ''}</label>${inputCampo(c, base[c.k])}</div>`).join('')}
     </div>
     ${nuovo ? '' : '<p class="nota">La quantità si cambia con Rettifica, Scarico o Smaltimento, così resta traccia nel registro.</p>'}
-    <label>Foto ${fotoSorgente ? `(lascia vuoto per usare la stessa foto di ${esc(sorgente.codice)})` : nuovo ? '(facoltativa)' : '(lascia vuoto per tenere quella attuale)'}</label>
-    <input type="file" id="f-foto" accept="image/*">
-    <img id="anteprima" class="foto-anteprima nascosto" alt="">
-    ${!nuovo && a.foto ? `<img class="foto-anteprima" data-foto="${esc(a.foto)}" alt="">` : ''}
-    ${fotoSorgente ? `<img class="foto-anteprima" data-foto="${esc(fotoSorgente)}" alt="">` : ''}
+    <label>Foto</label>
+    <div class="pulsanti-foto"><button type="button" class="primario" id="b-copertina">+ Foto di copertina</button><button type="button" id="b-altre">+ Aggiungi altre foto</button></div>
+    <input type="file" id="f-foto" class="file-nascosto" accept="image/*" tabindex="-1" aria-hidden="true">
+    <input type="file" id="f-altre" class="file-nascosto" accept="image/*" multiple tabindex="-1" aria-hidden="true">
+    <div id="copertina-box" class="${copertinaAttuale ? '' : 'nascosto'}"><p class="titoletto-foto">Copertina (usata per la miniatura)</p>
+      <img id="anteprima" class="foto-anteprima nascosto" alt="">
+      ${copertinaAttuale ? `<img id="copertina-attuale" class="foto-anteprima" data-foto="${esc(copertinaAttuale)}" alt="">` : ''}</div>
+    <div id="altre-box"></div>
+    <p class="nota">Dalla galleria puoi sceglierne più di una insieme. Ogni foto passa dal ritaglio in 3:2.${copertinaAttuale ? ' Una nuova copertina sostituisce quella attuale.' : ''}</p>
     </div>
     <div class="azioni"><button class="primario" id="b-salva">Salva</button><button onclick="history.back()">Annulla</button></div>`;
   caricaImmagini();
-  let fotoScelta = null; // foto già ritagliata in 3:2
+  const disegnaAltre = () => {
+    const voci = [...altre.esistenti.map((n, i) => `<li><img data-foto="${esc(n)}" alt=""><button type="button" class="togli" data-togli="e${i}" aria-label="Togli foto">×</button></li>`),
+      ...altre.nuove.map((b, i) => `<li><img src="${b.url}" alt=""><button type="button" class="togli" data-togli="n${i}" aria-label="Togli foto">×</button></li>`)];
+    $('#altre-box').innerHTML = voci.length ? `<p class="titoletto-foto">Altre foto (${voci.length})</p><ul class="striscia-foto">${voci.join('')}</ul>` : '';
+    caricaImmagini($('#altre-box'));
+  };
+  disegnaAltre();
+  $('#altre-box').onclick = e => {
+    const b = e.target.closest('[data-togli]'); if (!b) return;
+    const tipo = b.dataset.togli[0], i = Number(b.dataset.togli.slice(1));
+    if (tipo === 'e') altre.tolte.push(...altre.esistenti.splice(i, 1));
+    else URL.revokeObjectURL(altre.nuove.splice(i, 1)[0].url);
+    disegnaAltre();
+  };
+  let fotoScelta = null; // copertina già ritagliata in 3:2
+  $('#b-copertina').onclick = () => $('#f-foto').click();
+  $('#b-altre').onclick = () => $('#f-altre').click();
   $('#f-foto').onchange = async e => {
     const f = e.target.files[0]; const img = $('#anteprima');
     if (!f) return;
-    const ritagliata = await ritagliaFoto(f);
+    const ritagliata = await ritagliaFoto(f, { titolo: 'copertina' });
     e.target.value = ''; // così si può scegliere di nuovo lo stesso file
     if (!ritagliata) return; // annullato: resta la foto scelta prima (se c'era)
     fotoScelta = ritagliata;
     img.src = URL.createObjectURL(fotoScelta); img.classList.remove('nascosto');
+    if ($('#copertina-attuale')) $('#copertina-attuale').classList.add('nascosto');
+    $('#copertina-box').classList.remove('nascosto');
+  };
+  $('#f-altre').onchange = async e => {
+    const files = [...e.target.files]; e.target.value = '';
+    for (let i = 0; i < files.length; i++) {
+      const r = await ritagliaFoto(files[i], { titolo: files.length > 1 ? `foto ${i + 1} di ${files.length}` : '', multiplo: files.length > 1 });
+      if (r === 'stop') break;
+      if (r) altre.nuove.push({ blob: r, url: URL.createObjectURL(r) });
+      disegnaAltre();
+    }
   };
   const aggiornaSoglia = () => { const on = leggiCampo(campo('allarme')) === true; $('#f-soglia').disabled = !on; };
   $$('input[name="f-allarme"]').forEach(r => r.onchange = aggiornaSoglia); aggiornaSoglia();
   $('#b-salva').onclick = async e => {
     e.target.disabled = true;
-    try { await salvaArticolo(a, campi, fotoSorgente, fotoScelta); } catch (err) { console.error(err); avviso('Errore nel salvataggio: ' + err.message, true); }
+    try { await salvaArticolo(a, campi, fotoSorgente, fotoScelta, { esistenti: altre.esistenti, tolte: altre.tolte, nuove: altre.nuove.map(x => x.blob) }); }
+    catch (err) { if (!err.gestito && !err.manutenzione) { console.error(err); avviso('Errore nel salvataggio: ' + err.message, true); } }
     e.target.disabled = false;
   };
 }
 
-async function salvaArticolo(a, campi, fotoSorgente = null, file = null) {
+async function salvaArticolo(a, campi, fotoSorgente = null, file = null, altre = { esistenti: [], tolte: [], nuove: [] }) {
   const nuovo = !a;
   const v = {};
   for (const c of campi) v[c.k] = leggiCampo(c);
@@ -1036,7 +1289,7 @@ async function salvaArticolo(a, campi, fotoSorgente = null, file = null) {
   if (nuovo) {
     const uguale = x => norm(x.marca) === norm(v.marca) && norm(x.modello) === norm(v.modello) && norm(x.stato) === norm(v.stato);
     const dop = attivi().find(uguale);
-    if (dop && (await gestisciDoppione(dop, v, file)) !== 'nuovo') return;
+    if (dop && (await gestisciDoppione(dop, v, file, altre.nuove)) !== 'nuovo') return;
     const arch = S.articoli.find(x => x.archiviato && uguale(x));
     if (arch) {
       const r = await modale(`<h1>Articolo in archivio</h1>
@@ -1047,11 +1300,17 @@ async function salvaArticolo(a, campi, fotoSorgente = null, file = null) {
       if (r !== 'nuovo') return;
     }
     const codice = String(S.imp.prossimoCodice).padStart(4, '0');
-    const art = Object.assign({ codice }, v, { foto: '', creato: oggiISO(), modificato: oggiISO() });
+    const art = Object.assign({ codice }, v, { foto: '', fotoAltre: [], creato: oggiISO(), modificato: oggiISO() });
+    delete art.fotoNumero;
     art.foto = file ? await salvaFoto(codice, file) : fotoSorgente ? await copiaFoto(fotoSorgente, codice) : '';
+    // R-88 · le altre foto (copiate dall'articolo simile e nuove) prendono i nomi del nuovo codice
+    art.fotoAltre = await caricaAltreFoto(art, altre.nuove, altre.esistenti);
+    if (!art.foto && art.fotoAltre.length) art.foto = art.fotoAltre.shift(); // senza copertina: la prima foto diventa copertina
+    if (!art.fotoAltre.length) { delete art.fotoAltre; delete art.fotoNumero; }
     S.articoli.push(art);
     S.imp.prossimoCodice += 1;
-    nuovoMovimento(art, { causale: 'Carico', quantita: art.quantita, giacenzaDopo: art.quantita, note: 'Nuovo articolo' });
+    const nAltre = (art.fotoAltre || []).length;
+    nuovoMovimento(art, { causale: 'Carico', quantita: art.quantita, giacenzaDopo: art.quantita, note: 'Nuovo articolo' + (nAltre ? ` (${nAltre} altre foto)` : '') });
     await salvaImpostazioni(); await salvaInventario(); await salvaMovimenti();
     avviso(`Articolo ${codice} creato`);
     return vai('#/articolo/' + codice);
@@ -1065,17 +1324,29 @@ async function salvaArticolo(a, campi, fotoSorgente = null, file = null) {
     nuovoMovimento(a, { causale: 'Modifica dati', campo: c.k, prima: valoreLeggibile(c, prima), dopo: valoreLeggibile(c, dopo), primaV: prima, dopoV: dopo });
   }
   if (file) {
-    a.foto = await salvaFoto(a.codice, file); cambi++;
+    // la nuova copertina sostituisce il file della copertina attuale (di solito 0001.jpg)
+    a.foto = await salvaFoto(a.foto || a.codice, file); cambi++;
     nuovoMovimento(a, { causale: 'Modifica dati', campo: 'foto', prima: '', dopo: 'foto sostituita', nonAnnullabile: true });
+  }
+  // R-88 · altre foto tolte e aggiunte
+  const tolte = altre.tolte.filter(n => (a.fotoAltre || []).includes(n));
+  if (tolte.length || altre.nuove.length) {
+    const aggiunte = await caricaAltreFoto(a, altre.nuove);
+    a.fotoAltre = (a.fotoAltre || []).filter(n => !tolte.includes(n)).concat(aggiunte);
+    if (!a.foto && a.fotoAltre.length) a.foto = a.fotoAltre.shift();
+    cambi++;
+    nuovoMovimento(a, { causale: 'Modifica dati', campo: 'foto', prima: '', nonAnnullabile: true,
+      dopo: [aggiunte.length ? `aggiunte ${aggiunte.length} altre foto` : '', tolte.length ? `tolte ${tolte.length} altre foto` : ''].filter(Boolean).join(', ') });
   }
   if (!cambi) { avviso('Nessuna modifica'); return vai('#/articolo/' + a.codice); }
   a.modificato = oggiISO();
   await salvaInventario(); await salvaMovimenti();
+  if (tolte.length) await spostaInEliminate(tolte);
   avviso('Modifiche salvate');
   vai('#/articolo/' + a.codice);
 }
 
-async function gestisciDoppione(dop, v, file) {
+async function gestisciDoppione(dop, v, file, nuoveAltre = []) {
   const posDiversa = v.posizione !== dop.posizione;
   const attesa = modale(`<h1>Articolo già presente</h1>
     <p>Esiste già <b>${esc(dop.codice)} · ${esc(dop.modello)}</b> (${esc(dop.marca)} – ${esc(dop.descrizione)}, ${esc(dop.stato)}) con <b>${fmtNum(dop.quantita)} ${esc(dop.um)}</b> in ${esc(dop.posizione)}.</p>
@@ -1084,11 +1355,13 @@ async function gestisciDoppione(dop, v, file) {
     <ul class="nota"><li>Costo e valore saranno sostituiti da quelli inseriti (se compilati).</li><li>Gli altri campi restano quelli esistenti.</li></ul>
     ${posDiversa ? `<p class="allarme">Attenzione: hai indicato la posizione ${esc(v.posizione)}, ma l'articolo è registrato in ${esc(dop.posizione)}. La posizione resta ${esc(dop.posizione)}.</p>` : ''}
     ${file ? '<label class="sino"><label><input type="checkbox" id="sostituisci"> Sostituisci la foto con quella nuova</label></label>' : ''}
+    ${nuoveAltre.length ? `<label class="sino"><label><input type="checkbox" id="aggiungi-altre" checked> Aggiungi anche ${nuoveAltre.length === 1 ? "l'altra foto" : `le ${nuoveAltre.length} altre foto`} a questo articolo</label></label>` : ''}
     <p class="nota">Se invece è un articolo diverso (per esempio con lo stesso modello "/"), crealo come articolo nuovo.</p>
     <div class="azioni"><button class="primario" data-esito="si">Aggiungi quantità</button><button data-esito="nuovo">Crea comunque un articolo nuovo</button><button data-esito="no">Annulla</button></div>`);
   caricaImmagini($('#modale'));
   const r = await attesa;
   const sostituisci = file && $('#sostituisci') && $('#sostituisci').checked;
+  const conAltre = nuoveAltre.length && $('#aggiungi-altre') && $('#aggiungi-altre').checked;
   if (r === 'nuovo') return 'nuovo';
   if (r !== 'si') return;
   dop.quantita = Number(dop.quantita) + Number(v.quantita);
@@ -1099,7 +1372,13 @@ async function gestisciDoppione(dop, v, file) {
       dop[k] = v[k];
     }
   }
-  if (sostituisci) { dop.foto = await salvaFoto(dop.codice, file); note.push('foto sostituita'); }
+  if (sostituisci) { dop.foto = await salvaFoto(dop.foto || dop.codice, file); note.push('foto sostituita'); }
+  if (conAltre) {
+    const aggiunte = await caricaAltreFoto(dop, nuoveAltre);
+    dop.fotoAltre = (dop.fotoAltre || []).concat(aggiunte);
+    if (!dop.foto) dop.foto = dop.fotoAltre.shift();
+    note.push(`aggiunte ${aggiunte.length} altre foto`);
+  }
   dop.modificato = oggiISO();
   nuovoMovimento(dop, { causale: 'Carico', quantita: v.quantita, giacenzaDopo: dop.quantita, note: note.join(', ') });
   await salvaInventario(); await salvaMovimenti();
@@ -1237,7 +1516,7 @@ ROTTE.controllo = (pos = '') => {
 };
 
 // ---------------------------------------------------------------- 8. Tabella
-const statoTabella = { ordina: 'codice', verso: 1, filtri: {}, selezione: null };
+const statoTabella = { ordina: 'codice', verso: 1, filtri: {}, selezione: null, completare: false };
 const COLONNE = [
   { k: 'foto', l: 'Foto' }, { k: 'codice', l: 'Codice' },
   ...CAMPI.map(c => ({ k: c.k, l: c.l.replace(' (€)', ''), c })),
@@ -1261,7 +1540,9 @@ ROTTE.tabella = () => {
     const voci = x.c.t === 'sino' ? [['1', 'Sì'], ['0', 'No']] : [...new Set([...(S.imp.liste[x.c.lista || x.k] || []), ...attivi().map(a => a[x.k]).filter(Boolean)])].map(v => [v, v]);
     return `<select data-filtra="${x.k}"${cl}><option value="">Tutti</option>${voci.map(([v, t]) => `<option value="${esc(v)}" ${v === f ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>`;
   };
-  let righe = attivi().filter(a => cols.every(x => passa(a, x)));
+  if (!admin) statoTabella.completare = false;
+  // R-85 · "Da completare" (solo admin): stesso criterio della Ricerca
+  let righe = attivi().filter(a => cols.every(x => passa(a, x)) && (!statoTabella.completare || daCompletare(a)));
   const o = statoTabella.ordina, cOrd = COLONNE.find(x => x.k === o);
   righe = righe.slice().sort((a, b) => {
     const numerico = cOrd && cOrd.c && ['numero', 'euro'].includes(cOrd.c.t);
@@ -1276,7 +1557,8 @@ ROTTE.tabella = () => {
   if (sel) for (const c of [...sel]) if (!righe.some(a => a.codice === c)) sel.delete(c); // solo righe visibili
   const tutteSel = sel && righe.length > 0 && righe.every(a => sel.has(a.codice));
   $('#contenuto').innerHTML = `<h1>Tabella inventario</h1>
-    <div class="azioni">${admin ? `<button id="b-statistiche">Statistiche</button><button id="b-seleziona" class="${sel ? 'attivo' : ''}">${sel ? 'Fine selezione' : 'Seleziona'}</button>` : ''}<button class="elimina-filtri" id="t-pulisci">Elimina filtri</button></div>
+    <div class="azioni">${admin ? `<button id="b-statistiche">Statistiche</button><button id="b-seleziona" class="${sel ? 'attivo' : ''}">${sel ? 'Fine selezione' : 'Seleziona'}</button>
+      <label class="spunta-filtro${statoTabella.completare ? ' attivo' : ''}" title="Modello o descrizione &quot;/&quot;, marca &quot;Sconosciuto&quot;, posizione &quot;Sconosciuta&quot;, senza costo, valore o foto"><input type="checkbox" id="t-completare" ${statoTabella.completare ? 'checked' : ''}> Da completare</label>` : ''}<button class="elimina-filtri" id="t-pulisci">Elimina filtri</button></div>
     <p class="nota">${righe.length} articoli. Clic sull'intestazione per ordinare.${sel ? ' Tocca le righe da modificare insieme, poi "Modifica" in basso.' : admin ? ' Clic su una cella per modificarla; una modifica della quantità viene registrata come rettifica.' : ''}</p>
     <div class="contenitore-tabella"><table id="tab"><thead>
       <tr>${sel ? `<th class="spunta"><input type="checkbox" id="sel-tutti" ${tutteSel ? 'checked' : ''} aria-label="Seleziona tutte le righe"></th>` : ''}${cols.map(x => `<th data-ord="${x.k}" class="${num(x) ? 'num' : ''}${statoTabella.ordina === x.k ? ' ordinata' : ''}">${esc(x.l)}${statoTabella.ordina === x.k ? (statoTabella.verso > 0 ? ' ▲' : ' ▼') : ''}</th>`).join('')}${admin ? '<th></th>' : ''}</tr>
@@ -1294,7 +1576,8 @@ ROTTE.tabella = () => {
     ${sel ? `<div class="barra-selezione"><span><b>${sel.size}</b> selezionati</span><button class="primario" id="b-modifica-sel" ${sel.size ? '' : 'disabled'}>Modifica ${sel.size || ''} articoli</button><button id="b-annulla-sel">Annulla</button></div>` : ''}`;
   caricaImmagini($('#tab'));
   if ($('#b-statistiche')) $('#b-statistiche').onclick = mostraStatistiche;
-  $('#t-pulisci').onclick = () => { statoTabella.filtri = {}; ROTTE.tabella(); };
+  $('#t-pulisci').onclick = () => { statoTabella.filtri = {}; statoTabella.completare = false; ROTTE.tabella(); };
+  if ($('#t-completare')) $('#t-completare').onchange = e => { statoTabella.completare = e.target.checked; ROTTE.tabella(); };
   if ($('#b-seleziona')) $('#b-seleziona').onclick = () => { statoTabella.selezione = sel ? null : new Set(); ROTTE.tabella(); };
   if (sel) {
     $('#sel-tutti').onchange = e => { for (const a of righe) e.target.checked ? sel.add(a.codice) : sel.delete(a.codice); ROTTE.tabella(); };
