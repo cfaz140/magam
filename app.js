@@ -1,4 +1,4 @@
-/* Magazzino digitale – versione mk1.2
+/* Magazzino digitale – versione mk1.3
  * Web app senza server. I dati stanno in file JSON + foto:
  *   - modalità "cartella": in una cartella del PC (Chrome/Edge)
  *   - modalità "browser": nella memoria del browser (anche iPhone)
@@ -6,7 +6,7 @@
  */
 'use strict';
 
-const VERSIONE_APP = 'mk1.2';
+const VERSIONE_APP = 'mk1.3';
 const FORMATO_DATI = 5; // v5: più foto per articolo (fotoAltre) · v4: legenda posizioni, data produzione, archivio · v2: flag "registrato" sugli scarichi · v3: lista Clienti, stato app (manutenzione), valori grezzi nelle modifiche
 
 // ---------------------------------------------------------------- utilità
@@ -177,8 +177,10 @@ async function caricaTutto(seAncoraPossibile) {
   S.imp = imp;
   for (const n of FILE_DATI) impronte[n] = d[n].impronta;
   await aggiornaFormatoDati(mov ? (mov.versione || 1) : FORMATO_DATI);
+  listeDaRiordinare = ordinaListe(); // R-91: in memoria sempre in ordine; il file si riordina una volta all'avvio (dopoAvvio)
   return true;
 }
+let listeDaRiordinare = false;
 
 // Aggiorna i file scritti da versioni precedenti dell'app al formato attuale.
 async function aggiornaFormatoDati(versioneMovimenti) {
@@ -192,7 +194,7 @@ async function aggiornaFormatoDati(versioneMovimenti) {
   if (!S.imp.liste.clienti) {
     const visti = new Map();
     for (const m of S.movimenti) if (m.cliente && !visti.has(norm(m.cliente))) visti.set(norm(m.cliente), m.cliente.trim());
-    S.imp.liste.clienti = [...visti.values()].sort((a, b) => a.localeCompare(b, 'it'));
+    S.imp.liste.clienti = ordinaVoci([...visti.values()]);
     // allinea gli scarichi alla grafia della lista
     for (const m of S.movimenti) if (m.cliente) m.cliente = visti.get(norm(m.cliente));
   }
@@ -416,7 +418,7 @@ const rottaCorrente = () => location.hash.slice(2).split('/')[0];
 let salvataggiInCorso = 0, controlloInCorso = false;
 function puoAggiornare() {
   const f = document.activeElement;
-  return salvataggiInCorso === 0 && !inManutenzione && ROTTE_LETTURA.includes(rottaCorrente()) &&
+  return salvataggiInCorso === 0 && !inManutenzione && ROTTE_LETTURA.includes(rottaCorrente()) && !ciSonoSospese() &&
     $('#modale').classList.contains('nascosto') && !$('#finestra') && !$('#ritaglio') && !$('#galleria') &&
     !(f && $('#contenuto').contains(f) && /^(INPUT|SELECT|TEXTAREA)$/.test(f.tagName));
 }
@@ -490,7 +492,7 @@ async function controllaScrittura() {
 }
 const salvaInventario = async () => { await controllaScrittura(); await scrivi('inventario.json', { versione: 1, articoli: S.articoli }); };
 const salvaMovimenti = async () => { await controllaScrittura(); await scrivi('movimenti.json', { versione: FORMATO_DATI, movimenti: S.movimenti }); };
-const salvaImpostazioni = () => scrivi('impostazioni.json', S.imp);
+const salvaImpostazioni = () => { ordinaListe(); return scrivi('impostazioni.json', S.imp); }; // R-91: si salva sempre in ordine
 async function salvaCancellato(m) {
   const f = (await archivio.leggiJSON('cancellati.json')) || { versione: 1, cancellati: [] };
   f.cancellati.push({ cancellatoIl: adessoISO(), cancellatoDa: S.operatore || '', movimento: m });
@@ -838,7 +840,6 @@ async function caricaAltreFoto(a, blobs, copie = []) {
 
 // ---------------------------------------------------------------- campi
 const CAMPI = [
-  { k: 'vendibile', l: 'Vend', t: 'sino', obbl: true, admin: true },
   { k: 'quantita', l: 'Q.tà', t: 'numero', obbl: true },
   { k: 'um', l: 'UM', t: 'lista', obbl: true },
   { k: 'marca', l: 'Marca', t: 'testo', obbl: true },
@@ -853,10 +854,25 @@ const CAMPI = [
   { k: 'costo', l: 'Costo acquisto (€)', t: 'euro', admin: true },
   { k: 'valore', l: 'Valore (€)', t: 'euro', admin: true },
   { k: 'categoria', l: 'Categoria', t: 'lista', obbl: true },
+  { k: 'vendibile', l: 'Vend', t: 'sino', obbl: true, admin: true }, // mk1.3 (R-92): subito prima di Pubblicato
   { k: 'pubblicato', l: 'Pubblicato', t: 'lista', obbl: true, admin: true },
   { k: 'allarme', l: 'Allarme scorta', t: 'sino', admin: true },
   { k: 'soglia', l: 'Soglia minima', t: 'numero', admin: true },
 ];
+// mk1.3 (R-91): menu a tendina sempre in ordine alfabetico, con i numeri in ordine naturale (UT 1.2 prima di UT 1.10),
+// senza distinguere maiuscole e minuscole
+const confrontoNaturale = (a, b) => String(a).localeCompare(String(b), 'it', { numeric: true, sensitivity: 'base' }) || String(a).localeCompare(String(b), 'it', { numeric: true });
+const ordinaVoci = voci => voci.slice().sort(confrontoNaturale);
+// Riordina tutte le liste in memoria; restituisce true se almeno una era in un ordine diverso
+function ordinaListe() {
+  let cambiato = false;
+  for (const k of Object.keys((S.imp && S.imp.liste) || {})) {
+    const l = S.imp.liste[k]; if (!Array.isArray(l)) continue;
+    const o = ordinaVoci(l);
+    if (o.some((v, i) => v !== l[i])) { S.imp.liste[k] = o; cambiato = true; }
+  }
+  return cambiato;
+}
 const NOMI_LISTE = { um: 'UM', stato: 'Stato', posizione: 'Posizione', categoria: 'Categoria', pubblicato: 'Pubblicato', clienti: 'Clienti', operatori: 'Operatori' };
 const campo = k => CAMPI.find(c => c.k === k);
 
@@ -902,7 +918,7 @@ function inputCampo(c, v, id = 'f-' + c.k) {
   if (c.t === 'lista') {
     const voci = S.imp.liste[c.k] || [];
     const extra = v && !voci.includes(v) ? [v] : [];
-    return `<select id="${id}"><option value="">— scegli —</option>${[...voci, ...extra].map(o => `<option ${o === v ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select>`;
+    return `<select id="${id}"><option value="">— scegli —</option>${ordinaVoci([...voci, ...extra]).map(o => `<option ${o === v ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select>`;
   }
   if (c.t === 'dataprod') return `<input id="${id}" inputmode="numeric" placeholder="gg/mm/aaaa, mm/aaaa o aaaa" value="${esc(v ?? '')}">`;
   const tipo = (c.t === 'numero' || c.t === 'euro') ? 'inputmode="decimal"' : '';
@@ -968,6 +984,7 @@ function aggiornaBarra() {
   $('#versione-app').textContent = `Magazzino digitale · versione ${VERSIONE_APP}${isAdmin() ? ' · modalità admin' : ''}`;
   $('#stato-utente').innerHTML = `${esc(S.operatore || '')} ${isAdmin() ? '<span class="badge-admin">ADMIN</span>' : ''}`;
   const corrente = location.hash.slice(2).split('/')[0] || 'home';
+  document.body.classList.toggle('in-home', corrente === 'home'); // mk1.3 (R-90): nella Home niente barra delle schermate
   const voci = vociMenu();
   const comuni = voci.filter(v => !v.admin && !v.fondo), riservate = voci.filter(v => v.admin), fondo = voci.filter(v => v.fondo);
   const scheda = v => `<a href="#/${v.r}" class="${v.r === corrente ? 'attivo' : ''}">${esc(v.t)}${v.conta ? `<span class="conta">${v.conta}</span>` : ''}${v.admin ? '<span class="tag-admin">ADMIN</span>' : ''}</a>`;
@@ -1012,6 +1029,7 @@ window.addEventListener('unhandledrejection', e => { if (e.reason && (e.reason.m
 // R-86 · la schermata si disegna subito con i dati già in memoria; i controlli vanno in sottofondo
 async function mostra() {
   if (!archivio) return;
+  if (await uscitaDallaTabella()) return; // mk1.3 (R-93)
   apriCassetto(false);
   if (inManutenzione) { if (!await controllaStato()) return; }
   else if (appSospesa() && !isAdmin()) return mostraManutenzione();
@@ -1054,7 +1072,8 @@ function soloAdmin() {
 // ---------------------------------------------------------------- 2. Ricerca
 const filtriRicerca = { testo: '', categoria: '', posizione: '', stato: '', vendibile: '', pubblicato: '', giacenza: false, completare: false, ordine: 'codice:1' };
 // R-78 · articoli con dati da completare (dopo l'importazione)
-const daCompletare = a => a.modello === '/' || a.descrizione === '/' || norm(a.marca) === 'sconosciuto' || norm(a.posizione) === 'sconosciuta' ||
+// mk1.3 (R-95): la descrizione "/" non conta più
+const daCompletare = a => a.modello === '/' || norm(a.marca) === 'sconosciuto' || norm(a.posizione) === 'sconosciuta' ||
   a.costo === null || a.costo === undefined || a.valore === null || a.valore === undefined || !a.foto;
 const ORDINI_RICERCA = [['codice:1', 'Codice (crescente)'], ['codice:-1', 'Codice (decrescente)'], ['creato:-1', 'Aggiunti di recente'], ['creato:1', 'Aggiunti da più tempo'],
   ['produzione:-1', 'Produzione (più recente)'], ['produzione:1', 'Produzione (meno recente)'],
@@ -1090,7 +1109,7 @@ ROTTE.ricerca = () => {
       ${admin ? `<select data-filtro="vendibile"><option value="">Vend: tutti</option><option value="si" ${filtriRicerca.vendibile === 'si' ? 'selected' : ''}>Vendibili</option><option value="no" ${filtriRicerca.vendibile === 'no' ? 'selected' : ''}>Non vendibili</option></select>
       ${sel('pubblicato', L.pubblicato, 'Pubblicato')}` : ''}
       <label><input type="checkbox" id="giacenza" ${filtriRicerca.giacenza ? 'checked' : ''}> Disponibile a magazzino</label>
-      ${admin ? `<label title="Modello o descrizione &quot;/&quot;, marca &quot;Sconosciuto&quot;, posizione &quot;Sconosciuta&quot;, senza costo, valore o foto"><input type="checkbox" id="completare" ${filtriRicerca.completare ? 'checked' : ''}> Da completare</label>` : ''}
+      ${admin ? `<label title="Modello &quot;/&quot;, marca &quot;Sconosciuto&quot;, posizione &quot;Sconosciuta&quot;, senza costo, valore o foto"><input type="checkbox" id="completare" ${filtriRicerca.completare ? 'checked' : ''}> Da completare</label>` : ''}
       <select id="ordine" aria-label="Ordina per">${ORDINI_RICERCA.filter(o => admin || !o[2]).map(([v, t]) => `<option value="${v}" ${v === filtriRicerca.ordine ? 'selected' : ''}>Ordina: ${t}</option>`).join('')}</select>
       <button class="elimina-filtri" id="pulisci">Elimina filtri</button>
     </div>
@@ -1516,7 +1535,19 @@ ROTTE.controllo = (pos = '') => {
 };
 
 // ---------------------------------------------------------------- 8. Tabella
-const statoTabella = { ordina: 'codice', verso: 1, filtri: {}, selezione: null, completare: false };
+const statoTabella = { ordina: 'codice', verso: 1, filtri: {}, selezione: null, completare: false, sospese: new Map() };
+// mk1.3 (R-93): le modifiche fatte in Tabella restano "in sospeso" finché non si preme Salva (o si annullano)
+let hashTabella = '#/tabella';
+const chiaveSospesa = (codice, k) => codice + '|' + k;
+const valoreInTabella = (a, k) => { const x = statoTabella.sospese.get(chiaveSospesa(a.codice, k)); return x ? x.v : a[k]; };
+const ciSonoSospese = () => statoTabella.sospese.size > 0;
+// mk1.3 (R-94): ridisegna la tabella lasciando lo scorrimento (della pagina e della tabella) dov'era
+function ridisegnaTabella() {
+  const c = $('.contenitore-tabella'), y = window.scrollY, t = c ? c.scrollTop : 0, l = c ? c.scrollLeft : 0;
+  ROTTE.tabella();
+  window.scrollTo(0, y);
+  const n = $('.contenitore-tabella'); if (n) { n.scrollTop = t; n.scrollLeft = l; }
+}
 const COLONNE = [
   { k: 'foto', l: 'Foto' }, { k: 'codice', l: 'Codice' },
   ...CAMPI.map(c => ({ k: c.k, l: c.l.replace(' (€)', ''), c })),
@@ -1537,7 +1568,7 @@ ROTTE.tabella = () => {
   const cellaFiltro = x => {
     const f = statoTabella.filtri[x.k] || '', cl = f ? ' class="attivo"' : '';
     if (!aTendina(x)) return `<input data-filtra="${x.k}"${cl} value="${esc(f)}" placeholder="filtra">`;
-    const voci = x.c.t === 'sino' ? [['1', 'Sì'], ['0', 'No']] : [...new Set([...(S.imp.liste[x.c.lista || x.k] || []), ...attivi().map(a => a[x.k]).filter(Boolean)])].map(v => [v, v]);
+    const voci = x.c.t === 'sino' ? [['1', 'Sì'], ['0', 'No']] : ordinaVoci([...new Set([...(S.imp.liste[x.c.lista || x.k] || []), ...attivi().map(a => a[x.k]).filter(Boolean)])]).map(v => [v, v]);
     return `<select data-filtra="${x.k}"${cl}><option value="">Tutti</option>${voci.map(([v, t]) => `<option value="${esc(v)}" ${v === f ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>`;
   };
   if (!admin) statoTabella.completare = false;
@@ -1558,8 +1589,8 @@ ROTTE.tabella = () => {
   const tutteSel = sel && righe.length > 0 && righe.every(a => sel.has(a.codice));
   $('#contenuto').innerHTML = `<h1>Tabella inventario</h1>
     <div class="azioni">${admin ? `<button id="b-statistiche">Statistiche</button><button id="b-seleziona" class="${sel ? 'attivo' : ''}">${sel ? 'Fine selezione' : 'Seleziona'}</button>
-      <label class="spunta-filtro${statoTabella.completare ? ' attivo' : ''}" title="Modello o descrizione &quot;/&quot;, marca &quot;Sconosciuto&quot;, posizione &quot;Sconosciuta&quot;, senza costo, valore o foto"><input type="checkbox" id="t-completare" ${statoTabella.completare ? 'checked' : ''}> Da completare</label>` : ''}<button class="elimina-filtri" id="t-pulisci">Elimina filtri</button></div>
-    <p class="nota">${righe.length} articoli. Clic sull'intestazione per ordinare.${sel ? ' Tocca le righe da modificare insieme, poi "Modifica" in basso.' : admin ? ' Clic su una cella per modificarla; una modifica della quantità viene registrata come rettifica.' : ''}</p>
+      <label class="spunta-filtro${statoTabella.completare ? ' attivo' : ''}" title="Modello &quot;/&quot;, marca &quot;Sconosciuto&quot;, posizione &quot;Sconosciuta&quot;, senza costo, valore o foto"><input type="checkbox" id="t-completare" ${statoTabella.completare ? 'checked' : ''}> Da completare</label>` : ''}<button class="elimina-filtri" id="t-pulisci">Elimina filtri</button></div>
+    <p class="nota">${righe.length} articoli. Clic sull'intestazione per ordinare.${sel ? ' Tocca le righe da modificare insieme, poi "Modifica" in basso.' : admin ? ' Clic su una cella per modificarla: le modifiche si salvano tutte insieme con «Salva» in basso. Una modifica della quantità viene registrata come rettifica.' : ''}</p>
     <div class="contenitore-tabella"><table id="tab"><thead>
       <tr>${sel ? `<th class="spunta"><input type="checkbox" id="sel-tutti" ${tutteSel ? 'checked' : ''} aria-label="Seleziona tutte le righe"></th>` : ''}${cols.map(x => `<th data-ord="${x.k}" class="${num(x) ? 'num' : ''}${statoTabella.ordina === x.k ? ' ordinata' : ''}">${esc(x.l)}${statoTabella.ordina === x.k ? (statoTabella.verso > 0 ? ' ▲' : ' ▼') : ''}</th>`).join('')}${admin ? '<th></th>' : ''}</tr>
       <tr class="filtro">${sel ? '<th></th>' : ''}${cols.map(x => x.k === 'foto' ? '<th></th>' : `<th>${cellaFiltro(x)}</th>`).join('')}${admin ? '<th></th>' : ''}</tr>
@@ -1567,37 +1598,44 @@ ROTTE.tabella = () => {
       ${righe.map(a => `<tr data-codice="${esc(a.codice)}" class="${statoScorta(a)}${sel && sel.has(a.codice) ? ' selezionata' : ''}">${sel ? `<td class="spunta"><input type="checkbox" data-sel="${esc(a.codice)}" ${sel.has(a.codice) ? 'checked' : ''} aria-label="Seleziona ${esc(a.codice)}"></td>` : ''}${cols.map(x => {
         if (x.k === 'foto') return `<td><img class="mini" data-foto="${esc(a.foto)}" alt=""></td>`;
         if (x.k === 'codice') return `<td><a href="#/articolo/${esc(a.codice)}">${esc(a.codice)}</a></td>`;
-        const mod = admin && !sel && !(x.k === 'soglia' && !a.allarme);
-        const testo = esc(valoreLeggibile(x.c, a[x.k]));
+        const mod = admin && !sel && !(x.k === 'soglia' && !valoreInTabella(a, 'allarme'));
+        const testo = esc(valoreLeggibile(x.c, valoreInTabella(a, x.k)));
         const lungo = ['modello', 'descrizione', 'varie'].includes(x.k);
-        return `<td class="${num(x) ? 'num ' : ''}${mod ? 'modificabile ' : ''}${lungo ? 'testo-lungo' : ''}" data-campo="${x.k}">${lungo ? `<div title="${testo}">${testo}</div>` : testo}</td>`;
+        const sosp = statoTabella.sospese.has(chiaveSospesa(a.codice, x.k));
+        return `<td class="${num(x) ? 'num ' : ''}${mod ? 'modificabile ' : ''}${lungo ? 'testo-lungo ' : ''}${sosp ? 'in-sospeso' : ''}" data-campo="${x.k}">${lungo ? `<div title="${testo}">${testo}</div>` : testo}</td>`;
       }).join('')}${admin ? `<td>${sel ? '' : `<button class="archivia piccolo" data-archivia="${esc(a.codice)}">Archivia</button>`}</td>` : ''}</tr>`).join('')}
     </tbody></table></div>
+    ${admin && !sel ? '<div id="barra-sospese" class="nascosto"></div>' : ''}
     ${sel ? `<div class="barra-selezione"><span><b>${sel.size}</b> selezionati</span><button class="primario" id="b-modifica-sel" ${sel.size ? '' : 'disabled'}>Modifica ${sel.size || ''} articoli</button><button id="b-annulla-sel">Annulla</button></div>` : ''}`;
   caricaImmagini($('#tab'));
+  hashTabella = location.hash || '#/tabella';
+  aggiornaBarraSospese();
   if ($('#b-statistiche')) $('#b-statistiche').onclick = mostraStatistiche;
-  $('#t-pulisci').onclick = () => { statoTabella.filtri = {}; statoTabella.completare = false; ROTTE.tabella(); };
-  if ($('#t-completare')) $('#t-completare').onchange = e => { statoTabella.completare = e.target.checked; ROTTE.tabella(); };
-  if ($('#b-seleziona')) $('#b-seleziona').onclick = () => { statoTabella.selezione = sel ? null : new Set(); ROTTE.tabella(); };
+  $('#t-pulisci').onclick = () => { statoTabella.filtri = {}; statoTabella.completare = false; ridisegnaTabella(); };
+  if ($('#t-completare')) $('#t-completare').onchange = e => { statoTabella.completare = e.target.checked; ridisegnaTabella(); };
+  if ($('#b-seleziona')) $('#b-seleziona').onclick = () => {
+    if (!sel && ciSonoSospese()) return avviso('Prima salva o annulla le modifiche in sospeso', true);
+    statoTabella.selezione = sel ? null : new Set(); ridisegnaTabella();
+  };
   if (sel) {
-    $('#sel-tutti').onchange = e => { for (const a of righe) e.target.checked ? sel.add(a.codice) : sel.delete(a.codice); ROTTE.tabella(); };
-    $('#b-annulla-sel').onclick = () => { statoTabella.selezione = null; ROTTE.tabella(); };
+    $('#sel-tutti').onchange = e => { for (const a of righe) e.target.checked ? sel.add(a.codice) : sel.delete(a.codice); ridisegnaTabella(); };
+    $('#b-annulla-sel').onclick = () => { statoTabella.selezione = null; ridisegnaTabella(); };
     $('#b-modifica-sel').onclick = () => modificaSelezionati([...sel].map(trova).filter(Boolean));
   }
   $$('th[data-ord]').forEach(th => th.onclick = () => {
     if (statoTabella.ordina === th.dataset.ord) statoTabella.verso *= -1; else { statoTabella.ordina = th.dataset.ord; statoTabella.verso = 1; }
-    ROTTE.tabella();
+    ridisegnaTabella();
   });
-  $$('[data-filtra]').forEach(inp => inp.onchange = () => { statoTabella.filtri[inp.dataset.filtra] = inp.value.trim(); ROTTE.tabella(); });
+  $$('[data-filtra]').forEach(inp => inp.onchange = () => { statoTabella.filtri[inp.dataset.filtra] = inp.value.trim(); ridisegnaTabella(); });
   $('#tab tbody').onclick = e => {
     if (sel) { // in selezione: un tocco sulla riga la seleziona o deseleziona
       const tr = e.target.closest('tr[data-codice]'); if (!tr) return;
       if (e.target.closest('a')) e.preventDefault();
       const c = tr.dataset.codice; sel.has(c) ? sel.delete(c) : sel.add(c);
-      return ROTTE.tabella();
+      return ridisegnaTabella();
     }
     const arch = e.target.closest('[data-archivia]');
-    if (arch) return archiviaArticolo(trova(arch.dataset.archivia));
+    if (arch) return ciSonoSospese() ? avviso('Prima salva o annulla le modifiche in sospeso', true) : archiviaArticolo(trova(arch.dataset.archivia));
     const img = e.target.closest('img.mini');
     if (img) { if (img.dataset.foto) ingrandisciFoto(img.dataset.foto); return; }
     const td = e.target.closest('td.modificabile');
@@ -1629,53 +1667,131 @@ async function modificaSelezionati(lista) {
   await salvaInventario(); await salvaMovimenti();
   statoTabella.selezione = null;
   avviso(`Modificati ${new Set(cambi.map(x => x.a.codice)).size} articoli`);
-  ROTTE.tabella();
+  ridisegnaTabella();
 }
 
+// mk1.3 (R-93): la cella modificata non si salva subito: il nuovo valore resta in sospeso (cella evidenziata)
+// e si salvano tutte insieme con "Salva" nella barra in basso.
 function modificaCella(td) {
   const a = trova(td.closest('tr').dataset.codice), c = campo(td.dataset.campo);
-  const id = 'cella-' + c.k;
-  if (c.t === 'sino') td.innerHTML = `<select id="${id}"><option value="1" ${a[c.k] ? 'selected' : ''}>Sì</option><option value="0" ${a[c.k] ? '' : 'selected'}>No</option></select>`;
-  else td.innerHTML = inputCampo(c, a[c.k], id);
+  const id = 'cella-' + c.k, attuale = valoreInTabella(a, c.k);
+  if (c.t === 'sino') td.innerHTML = `<select id="${id}"><option value="1" ${attuale ? 'selected' : ''}>Sì</option><option value="0" ${attuale ? '' : 'selected'}>No</option></select>`;
+  else td.innerHTML = inputCampo(c, attuale, id);
   const el = $('#' + id); el.focus();
   let fatto = false;
-  const chiudi = async salva => {
+  const chiudi = salva => {
     if (fatto) return; fatto = true;
-    if (!salva) return ROTTE.tabella();
-    let v;
-    if (c.t === 'sino') v = el.value === '1';
-    else if (c.t === 'numero' || c.t === 'euro') v = numOrNull(el.value);
-    else v = el.value.trim();
-    if (Number.isNaN(v) || (typeof v === 'number' && v < 0)) { avviso('Valore non valido', true); return ROTTE.tabella(); }
-    if (c.obbl && (v === null || v === '')) { avviso(`"${c.l}" è obbligatorio`, true); return ROTTE.tabella(); }
-    if (c.t === 'dataprod') { v = normalizzaDataProduzione(v); if (v === null) { avviso('Data produzione non valida: usa gg/mm/aaaa, mm/aaaa oppure aaaa', true); return ROTTE.tabella(); } }
-    if (c.k === 'allarme' && v === true && (a.soglia === null || a.soglia === undefined)) {
-      avviso('Allarme attivato: ora imposta la soglia minima nella colonna accanto');
+    if (salva) {
+      let v;
+      if (c.t === 'sino') v = el.value === '1';
+      else if (c.t === 'numero' || c.t === 'euro') v = numOrNull(el.value);
+      else v = el.value.trim();
+      if (c.t === 'dataprod' && !Number.isNaN(v)) v = normalizzaDataProduzione(v);
+      if (Number.isNaN(v) || (typeof v === 'number' && v < 0)) avviso('Valore non valido', true);
+      else if (c.obbl && (v === null || v === '')) avviso(`"${c.l}" è obbligatorio`, true);
+      else if (c.t === 'dataprod' && v === null) avviso('Data produzione non valida: usa gg/mm/aaaa, mm/aaaa oppure aaaa', true);
+      else metteInSospeso(a, c, v, td.closest('tr'));
     }
-    if (c.k === 'quantita' && v !== Number(a.quantita)) {
-      // Una modifica della quantità è una rettifica di inventario
-      const delta = v - Number(a.quantita);
-      a.quantita = v; a.modificato = oggiISO();
-      nuovoMovimento(a, { causale: 'Rettifica', quantita: delta, giacenzaDopo: v });
-      await salvaInventario(); await salvaMovimenti();
-      avviso('Rettifica registrata');
-    } else if (c.k !== 'quantita' && String(a[c.k] ?? '') !== String(v ?? '')) {
-      nuovoMovimento(a, { causale: 'Modifica dati', campo: c.k, prima: valoreLeggibile(c, a[c.k]), dopo: valoreLeggibile(c, v), primaV: a[c.k] ?? null, dopoV: v });
-      a[c.k] = v;
-      if (c.k === 'allarme' && !v && a.soglia !== null && a.soglia !== undefined) {
-        nuovoMovimento(a, { causale: 'Modifica dati', campo: 'soglia', prima: valoreLeggibile(campo('soglia'), a.soglia), dopo: '', primaV: a.soglia, dopoV: null });
-        a.soglia = null;
-      }
-      a.modificato = oggiISO();
-      await salvaInventario(); await salvaMovimenti();
-      avviso('Salvato');
-    }
-    ROTTE.tabella(); aggiornaBarra();
+    disegnaCella(td, a, c);
+    aggiornaBarraSospese();
   };
   el.onkeydown = e => { if (e.key === 'Enter') chiudi(true); if (e.key === 'Escape') chiudi(false); };
   el.onblur = () => chiudi(true);
   if (el.tagName === 'SELECT') el.onchange = () => chiudi(true);
 }
+// Uguale al valore salvato: la modifica in sospeso si toglie; diverso: si aggiorna
+function metteInSospeso(a, c, v, tr) {
+  const k = chiaveSospesa(a.codice, c.k);
+  const uguale = c.k === 'quantita' ? v === Number(a.quantita) : String(a[c.k] ?? '') === String(v ?? '');
+  if (uguale) statoTabella.sospese.delete(k); else statoTabella.sospese.set(k, { codice: a.codice, k: c.k, v });
+  if (c.k === 'allarme') {
+    // senza allarme la soglia si svuota al salvataggio: niente soglia in sospeso
+    if (!v) statoTabella.sospese.delete(chiaveSospesa(a.codice, 'soglia'));
+    else if (valoreInTabella(a, 'soglia') === null || valoreInTabella(a, 'soglia') === undefined) avviso('Allarme attivato: ora imposta la soglia minima nella colonna accanto');
+    const tdSoglia = tr && tr.querySelector('td[data-campo="soglia"]');
+    if (tdSoglia) { tdSoglia.classList.toggle('modificabile', !!v); disegnaCella(tdSoglia, a, campo('soglia')); }
+  }
+}
+function disegnaCella(td, a, c) {
+  const testo = esc(valoreLeggibile(c, valoreInTabella(a, c.k)));
+  td.innerHTML = td.classList.contains('testo-lungo') ? `<div title="${testo}">${testo}</div>` : testo;
+  td.classList.toggle('in-sospeso', statoTabella.sospese.has(chiaveSospesa(a.codice, c.k)));
+}
+// Barra in basso con il numero di modifiche in sospeso. I pulsanti restano gli stessi (si aggiorna solo il testo),
+// così un clic su "Salva" mentre una cella è aperta non si perde.
+function aggiornaBarraSospese() {
+  const b = $('#barra-sospese'); if (!b) return;
+  const n = statoTabella.sospese.size;
+  if (!b.firstChild) {
+    b.innerHTML = '<span id="sospese-testo"></span><button class="primario" id="b-salva-sospese">Salva</button><button id="b-annulla-sospese">Annulla</button>';
+    $('#b-salva-sospese').onclick = async () => {
+      const bt = $('#b-salva-sospese'); bt.disabled = true;
+      try { const k = await salvaSospese(); avviso(k ? `Salvate ${k} ${k === 1 ? 'modifica' : 'modifiche'}` : 'Nessuna modifica da salvare'); }
+      catch (e) { if (!e.gestito && !e.manutenzione) { console.error(e); avviso('Salvataggio non riuscito: ' + e.message, true); } }
+      finally { bt.disabled = false; }
+      if (rottaCorrente() === 'tabella') ridisegnaTabella();
+    };
+    $('#b-annulla-sospese').onclick = async () => {
+      const m = statoTabella.sospese.size; if (!m) return;
+      if (!await conferma(`<h1>Annullare ${m === 1 ? 'la modifica' : `le ${m} modifiche`}?</h1><p>Le celle tornano ai valori salvati.</p>`, 'Annulla le modifiche', 'Indietro')) return;
+      statoTabella.sospese.clear(); ridisegnaTabella();
+    };
+  }
+  b.className = n ? 'barra-selezione barra-sospese' : 'nascosto';
+  $('#sospese-testo').innerHTML = `<b>${n}</b> ${n === 1 ? 'modifica non salvata' : 'modifiche non salvate'}`;
+}
+// Salva tutte le modifiche in sospeso: un movimento per campo (rettifica per la quantità) e un solo salvataggio dei file.
+// Se il salvataggio non riesce le modifiche restano in sospeso e si può riprovare.
+async function salvaSospese() {
+  const voci = [...statoTabella.sospese.values()];
+  if (!voci.length) return 0;
+  // l'allarme per ultimo, così se viene tolto la soglia si svuota dopo un'eventuale modifica
+  voci.sort((x, y) => (x.k === 'allarme') - (y.k === 'allarme'));
+  let n = 0;
+  for (const { codice, k, v } of voci) {
+    const a = trova(codice), c = campo(k); if (!a || !c) continue;
+    if (k === 'quantita') {
+      if (v === Number(a.quantita)) continue;
+      const delta = v - Number(a.quantita);
+      a.quantita = v; a.modificato = oggiISO();
+      nuovoMovimento(a, { causale: 'Rettifica', quantita: delta, giacenzaDopo: v });
+      n++;
+    } else if (String(a[k] ?? '') !== String(v ?? '')) {
+      nuovoMovimento(a, { causale: 'Modifica dati', campo: k, prima: valoreLeggibile(c, a[k]), dopo: valoreLeggibile(c, v), primaV: a[k] ?? null, dopoV: v });
+      a[k] = v;
+      if (k === 'allarme' && !v && a.soglia !== null && a.soglia !== undefined) {
+        nuovoMovimento(a, { causale: 'Modifica dati', campo: 'soglia', prima: valoreLeggibile(campo('soglia'), a.soglia), dopo: '', primaV: a.soglia, dopoV: null });
+        a.soglia = null;
+      }
+      a.modificato = oggiISO();
+      n++;
+    }
+  }
+  if (n) { await salvaInventario(); await salvaMovimenti(); }
+  statoTabella.sospese.clear();
+  aggiornaBarra();
+  return n;
+}
+// Uscita dalla Tabella con modifiche non salvate (barra delle schermate, menu, Home, scheda articolo, tasto Indietro…)
+async function uscitaDallaTabella() {
+  if (!ciSonoSospese() || rottaCorrente() === 'tabella') return false;
+  const destinazione = location.hash, n = statoTabella.sospese.size;
+  apriCassetto(false);
+  const r = await modale(`<h1>Modifiche non salvate</h1>
+    <p>In Tabella ${n === 1 ? 'c\u2019è <b>1 modifica non salvata</b>' : `ci sono <b>${n} modifiche non salvate</b>`}.</p>
+    <p>Vuoi ${n === 1 ? 'salvarla' : 'salvarle'} prima di uscire?</p>
+    <div class="azioni"><button class="primario" data-esito="salva">Salva</button><button data-esito="scarta">Non salvare</button><button data-esito="resta">Resta qui</button></div>`);
+  if (r === 'scarta') { statoTabella.sospese.clear(); return false; }
+  history.replaceState(null, '', hashTabella); // si torna (senza ridisegnare) sulla Tabella
+  if (r !== 'salva') return true;
+  try {
+    const k = await salvaSospese();
+    avviso(`Salvate ${k} ${k === 1 ? 'modifica' : 'modifiche'}`);
+  } catch (e) { if (!e.gestito && !e.manutenzione) { console.error(e); avviso('Salvataggio non riuscito: ' + e.message, true); } return true; }
+  location.hash = destinazione;
+  return true;
+}
+window.addEventListener('beforeunload', e => { if (ciSonoSospese()) { e.preventDefault(); e.returnValue = ''; } });
 
 function mostraStatistiche() {
   const inv = attivi();
@@ -1817,7 +1933,7 @@ ROTTE.registro = () => {
   const causali = ['Carico', 'Scarico commessa', 'Smaltimento', 'Rettifica', ...(admin ? MOVIMENTI_RISERVATI : [])];
   if (!causali.includes(filtriRegistro.causale)) filtriRegistro.causale = '';
   const visibili = S.movimenti.filter(m => admin || !MOVIMENTI_RISERVATI.includes(m.causale));
-  const unici = valori => { const v = new Map(); for (const x of valori) if (x && !v.has(norm(x))) v.set(norm(x), x); return [...v.values()].sort((a, b) => a.localeCompare(b, 'it')); };
+  const unici = valori => { const v = new Map(); for (const x of valori) if (x && !v.has(norm(x))) v.set(norm(x), x); return ordinaVoci([...v.values()]); };
   const clienti = unici([...(S.imp.liste.clienti || []), ...visibili.map(m => m.cliente)]);
   const operatori = unici([...(S.imp.liste.operatori || []), ...visibili.map(m => m.operatore)]);
   const opz = (voci, scelto) => voci.map(v => `<option ${norm(v) === norm(scelto) ? 'selected' : ''}>${esc(v)}</option>`).join('');
@@ -2101,10 +2217,10 @@ async function esportaExcel() {
   async function foglioArticoli(nome, lista, conArchivio) {
     const ws = wb.addWorksheet(nome);
     const col = [
-      ['Vend', 'vendibile', 7], ['Codice', 'codice', 9], ['Q.tà', 'quantita', 7], ['UM', 'um', 6], ['Marca', 'marca', 20], ['Modello', 'modello', 20],
+      ['Codice', 'codice', 9], ['Q.tà', 'quantita', 7], ['UM', 'um', 6], ['Marca', 'marca', 20], ['Modello', 'modello', 20],
       ['Descrizione', 'descrizione', 28], ['Dimensioni', 'dimensioni', 12], ['Stato', 'stato', 10], ['Varie', 'varie', 22], ['Data produzione', 'dataProduzione', 12], ['Provenienza', 'provenienza', 14],
       ['Posizione', 'posizione', 11], ['Costo acquisto', 'costo', 14], ['Valore', 'valore', 14], ['Categoria', 'categoria', 20],
-      ['Foto', 'foto', 12], ['Pubblicato', 'pubblicato', 14], ['Allarme scorta', 'allarme', 9], ['Soglia minima', 'soglia', 9],
+      ['Foto', 'foto', 12], ['Vend', 'vendibile', 7], ['Pubblicato', 'pubblicato', 14], ['Allarme scorta', 'allarme', 9], ['Soglia minima', 'soglia', 9],
       ['Totale costo', '_tc', 14], ['Totale valore', '_tv', 14], ['Aggiunto', 'creato', 11],
       ...(conArchivio ? [['Archiviato il', 'archiviatoIl', 12]] : []),
     ];
@@ -2253,6 +2369,8 @@ function schermataCartella(account) {
 
 async function dopoAvvio() {
   caricaMarchio();
+  // R-91: riordino una tantum delle liste scritte dalle versioni precedenti (solo se l'app non è sospesa)
+  if (listeDaRiordinare && !appSospesa()) { try { await salvaImpostazioni(); listeDaRiordinare = false; } catch (e) { console.error(e); } }
   $('#piede-app').classList.remove('nascosto');
   S.operatore = sessionStorage.getItem('magazzino.operatore');
   if (appSospesa() && !isAdmin()) return mostraManutenzione();

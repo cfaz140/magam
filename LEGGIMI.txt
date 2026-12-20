@@ -1,4 +1,4 @@
-MAGAZZINO DIGITALE – VERSIONE mk1.0
+MAGAZZINO DIGITALE – VERSIONE mk1.3
 ====================================
 
 App web per l'inventario di magazzino. Gira nel browser (PC, iPhone, Android) e si
@@ -16,7 +16,9 @@ FILE
 
 DATI (nella cartella SharePoint, non qui)
   inventario.json, movimenti.json, impostazioni.json, cancellati.json
-  foto/NNNN.jpg e foto/miniature/NNNN.jpg
+  foto/NNNN.jpg e foto/miniature/NNNN.jpg   copertina dell'articolo (e la sua miniatura)
+  foto/NNNN_1.jpg, NNNN_2.jpg…               altre foto dell'articolo (dalla mk1.2)
+  foto/eliminate/                            foto tolte dagli articoli: spostate qui, non cancellate
   risorse/logo.svg      logo mostrato nella barra dopo l'accesso
 
 PRIMO USO SU OGNI DISPOSITIVO
