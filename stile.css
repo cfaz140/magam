@@ -154,7 +154,7 @@ td img.mini { cursor: zoom-in; }
 .griglia .nome { padding: 8px 10px; font-size: 14px; line-height: 1.3; }
 .griglia .nome.allarme { color: #b42d2d; }
 button.carico { background: #2e8b57; border-color: #2e8b57; color: #fff; font-weight: 600; }
-button.scarico { background: #c0392b; border-color: #c0392b; color: #fff; font-weight: 600; }
+button.scarico { background: #1f5fa8; border-color: #1f5fa8; color: #fff; font-weight: 600; } /* mk1.5 (R-104): blu, prima rosso */
 .separatore-home + .home:last-child { margin-bottom: 0; }
 /* mk0.4: righe di icone centrate */
 .home { display: flex; flex-wrap: wrap; justify-content: center; gap: 18px 12px; }
@@ -251,11 +251,9 @@ button.larga { display: block; width: 100%; margin-top: 10px; }
 #galleria .galleria-azioni button:disabled { opacity: .35; }
 body:has(#galleria) #avviso { bottom: auto; top: max(64px, calc(env(safe-area-inset-top) + 54px)); }
 
-/* mk1.3 (R-89): su iPad (app dalla Home) la zona della barra di stato e la sfumatura in alto prendono il blu della barra,
-   non il grigio chiaro della pagina. La pagina resta grigia; il blu copre solo la fascia della barra di stato. */
-html { background: #252850; }
-body { min-height: 100vh; min-height: 100dvh; }
-body::before { content: ""; position: fixed; top: 0; left: 0; right: 0; height: env(safe-area-inset-top, 0px); background: #252850; z-index: 21; pointer-events: none; }
+/* mk1.5 (R-89): barra di stato di iOS/iPadOS opaca ("default", senza viewport-fit=cover): l'app comincia sotto
+   l'ora e la batteria, così iPadOS 27 non sfoca più la parte alta della barra blu. Tolti lo sfondo blu del documento
+   e la fascia blu dietro la barra di stato della mk1.3, che non servono più. */
 /* mk1.3 (R-90): nella Home la barra delle schermate non compare (ci sono già le icone) */
 body.in-home #menu { display: none; }
 /* mk1.3 (R-93): celle modificate ma non ancora salvate e barra "Salva / Annulla" in basso */
@@ -286,26 +284,44 @@ body.manutenzione .carrello-barra { display: none; }
 .btn-carrello { flex: none; width: 42px; height: 42px; padding: 0; border-radius: 50%; display: flex; align-items: center; justify-content: center; color: #1f5fa8; border-color: #b9c3d0; background: #fff; }
 .btn-carrello svg { width: 22px; height: 22px; }
 .btn-carrello.attivo { background: #2e8b57; border-color: #2e8b57; color: #fff; }
-.elenco li.con-carrello { flex-wrap: wrap; }
-.elenco li.con-carrello .box-carrello { flex-basis: 100%; }
 .griglia .btn-carrello { position: absolute; top: 6px; right: 6px; width: 38px; height: 38px; box-shadow: 0 1px 4px rgba(0,0,0,.2); }
-.griglia .box-carrello { padding: 0 10px 10px; }
-.box-carrello { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 8px 10px; margin-top: 2px; background: #eef6f1; border: 1px solid #bfdcc9; border-radius: 8px; cursor: default; font-size: 14px; }
-.griglia .box-carrello { margin: 0 8px 8px; padding: 8px; }
-.box-carrello label { margin: 0; display: flex; align-items: center; gap: 8px; color: #1d2430; font-size: 14px; }
-.box-carrello input { width: 76px; padding: 7px 8px; text-align: right; font-weight: 600; }
-.box-carrello input.sbagliato { border-color: #d64545; background: #fff3f3; }
-.box-carrello .resta { color: #4a5565; }
-.box-carrello .errore-carrello { flex-basis: 100%; color: #b42d2d; font-weight: 600; font-size: 13px; }
-.box-carrello .errore-carrello:empty { display: none; }
-.box-carrello .cestino { margin-left: auto; width: 40px; height: 40px; padding: 0; display: flex; align-items: center; justify-content: center; background: #d64545; border-color: #d64545; color: #fff; border-radius: 8px; }
-.box-carrello .cestino svg { width: 22px; height: 22px; }
 .scarico-carrello { margin-top: 14px; }
 /* mk1.4 (R-98): clienti visibili solo all'admin */
 .lista-voci.con-spunta li { gap: 10px; }
 .lista-voci .spunta-visibile { width: 22px; height: 22px; flex: none; margin: 0; accent-color: #252850; }
 .lista-voci li.solo-admin > span { color: #6b7685; }
 .lista-voci li.solo-admin .tag-admin { margin-left: 4px; }
-.griglia .box-carrello { font-size: 13px; gap: 4px 8px; }
-.griglia .box-carrello label { font-size: 13px; gap: 6px; white-space: nowrap; }
-.griglia .box-carrello input { width: 58px; padding: 6px; }
+
+/* mk1.5 (R-105): carrello compatto. Contatore "− quantità +" al posto del pulsante; quantità barrata in rosso con il resto */
+.controllo-carrello { display: flex; align-items: center; gap: 6px; flex: none; }
+.contatore { display: flex; align-items: center; height: 40px; border: 1.5px solid #2e8b57; border-radius: 21px; overflow: hidden; background: #fff; flex: none; }
+.contatore button { width: 34px; height: 40px; padding: 0; border: 0; border-radius: 0; background: #2e8b57; color: #fff; font-size: 22px; font-weight: 700; line-height: 1; }
+.contatore button:disabled { background: #9cc7af; opacity: 1; }
+.contatore input { width: 38px; height: 100%; padding: 0 2px; border: 0; border-radius: 0; text-align: center; font-weight: 800; font-size: 16px; color: #1d2430; background: #fff; }
+.contatore input:focus { outline: none; background: #eef6f1; }
+.contatore.sbagliato { border-color: #d64545; }
+.contatore.sbagliato button { background: #d64545; }
+.contatore.sbagliato input { color: #d64545; background: #fff3f3; }
+.controllo-carrello .cestino { width: 40px; height: 40px; padding: 0; display: flex; align-items: center; justify-content: center; background: #d64545; border-color: #d64545; color: #fff; border-radius: 8px; flex: none; }
+.controllo-carrello .cestino svg { width: 21px; height: 21px; }
+.con-carrello-q { display: inline-flex; align-items: baseline; gap: 5px; white-space: nowrap; }
+.barrata { position: relative; color: #8a94a3; font-weight: 600; }
+.barrata::after { content: ""; position: absolute; left: -3px; right: -3px; top: 52%; border-top: 2.5px solid #d64545; transform: rotate(-28deg); }
+.resto { color: #d64545; font-weight: 800; }
+.elenco li .qta .con-carrello-q { justify-content: center; }
+.griglia li > .controllo-carrello { position: absolute; top: 6px; right: 6px; }
+.griglia .contatore { height: 36px; box-shadow: 0 1px 4px rgba(0,0,0,.2); }
+.griglia .contatore button { height: 36px; width: 30px; }
+.griglia .fondo-cella { padding: 0 8px 8px; }
+.griglia .fondo-cella .controllo-carrello { justify-content: space-between; }
+@media (max-width: 360px) { .contatore button { width: 30px; } .contatore input { width: 32px; } }
+.lato-carrello { display: flex; align-items: center; gap: 10px; flex: none; }
+.lato-carrello.nel-carrello { flex-direction: column; align-items: flex-end; gap: 4px; cursor: default; }
+.lato-carrello .riga-q { display: flex; align-items: center; gap: 8px; }
+.lato-carrello.nel-carrello .qta { display: flex; align-items: baseline; gap: 4px; font-size: 18px; min-width: 0; }
+.lato-carrello.nel-carrello .qta small { display: inline; }
+.lato-carrello .cestino { width: 32px; height: 32px; padding: 0; display: flex; align-items: center; justify-content: center; background: #d64545; border-color: #d64545; color: #fff; border-radius: 8px; flex: none; }
+.lato-carrello .cestino svg { width: 18px; height: 18px; }
+.elenco .contatore { height: 36px; }
+.elenco .contatore button { width: 30px; height: 36px; font-size: 20px; }
+.elenco .contatore input { width: 34px; }

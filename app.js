@@ -1,4 +1,4 @@
-/* Magazzino digitale – versione mk1.4
+/* Magazzino digitale – versione mk1.5
  * Web app senza server. I dati stanno in file JSON + foto:
  *   - modalità "cartella": in una cartella del PC (Chrome/Edge)
  *   - modalità "browser": nella memoria del browser (anche iPhone)
@@ -6,7 +6,7 @@
  */
 'use strict';
 
-const VERSIONE_APP = 'mk1.4';
+const VERSIONE_APP = 'mk1.5';
 const FORMATO_DATI = 5; // v5: più foto per articolo (fotoAltre) · v4: legenda posizioni, data produzione, archivio · v2: flag "registrato" sugli scarichi · v3: lista Clienti, stato app (manutenzione), valori grezzi nelle modifiche
 
 // ---------------------------------------------------------------- utilità
@@ -1136,7 +1136,7 @@ function ordinaArticoli(lista, ordine) {
 const vistaRicerca = () => { try { return localStorage.getItem('magazzino.vista') === 'griglia' ? 'griglia' : 'lista'; } catch (e) { return 'lista'; } };
 function cellaGriglia(a, conCarrello = false) {
   return `<li data-codice="${esc(a.codice)}" class="${statoScorta(a)}"><img data-foto="${esc(a.foto)}" alt="">
-    <div class="nome"><b>${esc(a.marca)}</b><br>${esc(a.modello)}<br><span class="q">${fmtNum(a.quantita)} ${esc(a.um)}</span></div>${conCarrello ? pulsanteCarrello(a) + (nelCarrello(a.codice) ? boxCarrello(a) : '') : ''}</li>`;
+    <div class="nome"><b>${esc(a.marca)}</b><br>${esc(a.modello)}<br><span class="q">${conCarrello ? quantitaConCarrello(a) : fmtNum(a.quantita)} ${esc(a.um)}</span></div>${conCarrello ? controlloCarrello(a) : ''}</li>`;
 }
 ROTTE.ricerca = async () => {
   await caricaCarrello(); // mk1.4 (R-101)
@@ -1191,7 +1191,7 @@ function rigaArticolo(a, conCarrello = false) {
     <div class="info"><div class="riga1">${esc(a.marca)} - ${esc(a.modello)}</div>
       <div class="riga2">${esc(a.codice)} · ${esc(a.descrizione)}${a.dimensioni ? ` · <span class="dimensioni">${esc(a.dimensioni)}</span>` : ''}</div>
       <div class="riga2">${esc(a.posizione)} · ${esc(a.stato)}${inAllarme(a) ? ' · <span>da riacquistare</span>' : ''}</div></div>
-    <div class="qta">${fmtNum(a.quantita)}<small>${esc(a.um)}</small></div>${conCarrello === true ? pulsanteCarrello(a) + (nelCarrello(a.codice) ? boxCarrello(a) : '') : ''}</li>`;
+    ${conCarrello === true ? latoCarrello(a) : `<div class="qta">${fmtNum(a.quantita)}<small>${esc(a.um)}</small></div>`}</li>`;
 }
 
 // ---------------------------------------------------------------- 2b. Carrello (mk1.4, R-101)
@@ -1274,58 +1274,72 @@ async function avvisaSeCarrelloCambiato() {
     <div class="azioni"><button class="primario" data-esito="ok">Ho capito</button></div>`);
   return true;
 }
-// Casella della quantità (Ricerca e Carrello): quantità, quanto resterebbe, errore
-function boxCarrello(a, conCestino = false) {
+// mk1.5 (R-105): controlli compatti. Fuori dal carrello: pulsante con il carrello. Nel carrello il pulsante diventa
+// "− quantità +" (la cifra si può anche scrivere; il + si ferma alla giacenza) e la quantità in magazzino compare
+// barrata in rosso con accanto, in rosso, quella che resterebbe.
+const restoCarrello = a => Number(a.quantita) - nelCarrello(a.codice);
+const quantitaConCarrello = a => nelCarrello(a.codice)
+  ? `<span class="con-carrello-q"><span class="barrata">${fmtNum(a.quantita)}</span> <span class="resto" data-resto="${esc(a.codice)}">${fmtNum(restoCarrello(a))}</span></span>`
+  : fmtNum(a.quantita);
+function controlloCarrello(a, conCestino = false) {
   const q = nelCarrello(a.codice);
-  return `<div class="box-carrello" data-box="${esc(a.codice)}">
-    <label>Nel carrello <input inputmode="decimal" data-qta-carrello="${esc(a.codice)}" value="${esc(q ? String(q).replace('.', ',') : '')}" aria-label="Quantità nel carrello"></label>
-    <span class="resta" data-resta="${esc(a.codice)}">${testoResta(a, q)}</span>
-    ${conCestino ? `<button class="cestino" data-togli-carrello="${esc(a.codice)}" aria-label="Togli dal carrello" title="Togli dal carrello">${ICONA_CESTINO}</button>` : ''}
-    <span class="errore-carrello" data-errore="${esc(a.codice)}"></span></div>`;
+  if (!q) return `<button class="btn-carrello" data-carrello="${esc(a.codice)}" aria-label="Metti nel carrello" title="Metti nel carrello" ${Number(a.quantita) <= 0 ? 'disabled' : ''}>${ICONA_CARRELLO}</button>`;
+  return `<div class="controllo-carrello"><div class="contatore" data-contatore="${esc(a.codice)}">
+      <button data-meno="${esc(a.codice)}" aria-label="${q <= 1 ? 'Togli dal carrello' : 'Uno in meno'}">−</button>
+      <input inputmode="decimal" data-qta-carrello="${esc(a.codice)}" value="${esc(String(q).replace('.', ','))}" aria-label="Quantità nel carrello">
+      <button data-piu="${esc(a.codice)}" aria-label="Uno in più" ${q >= Number(a.quantita) ? 'disabled' : ''}>+</button></div>
+    ${conCestino ? `<button class="cestino" data-togli-carrello="${esc(a.codice)}" aria-label="Togli dal carrello" title="Togli dal carrello">${ICONA_CESTINO}</button>` : ''}</div>`;
 }
-const testoResta = (a, q) => `Restano: <b>${fmtNum(Number(a.quantita) - (Number(q) || 0))}</b> ${esc(a.um)}`;
-const pulsanteCarrello = a => {
-  const dentro = nelCarrello(a.codice) > 0;
-  return `<button class="btn-carrello${dentro ? ' attivo' : ''}" data-carrello="${esc(a.codice)}" aria-label="${dentro ? 'Nel carrello' : 'Metti nel carrello'}" title="${dentro ? 'Nel carrello' : 'Metti nel carrello'}" ${Number(a.quantita) <= 0 && !dentro ? 'disabled' : ''}>${ICONA_CARRELLO}</button>`;
-};
-// Gestione dei clic e della scrittura nelle caselle del carrello dentro un elenco (Ricerca o Carrello).
+// Colonna di destra delle righe in lista: fuori dal carrello quantità e pulsante affiancati (come prima);
+// nel carrello quantità barrata in alto (con il cestino, nella schermata Carrello) e contatore sotto, così
+// la riga resta larga e alta come prima.
+function latoCarrello(a, conCestino = false) {
+  if (!nelCarrello(a.codice)) return `<div class="lato-carrello"><div class="qta">${fmtNum(a.quantita)}<small>${esc(a.um)}</small></div>${controlloCarrello(a)}</div>`;
+  return `<div class="lato-carrello nel-carrello"><div class="riga-q"><div class="qta">${quantitaConCarrello(a)}<small>${esc(a.um)}</small></div>${conCestino ? `<button class="cestino" data-togli-carrello="${esc(a.codice)}" aria-label="Togli dal carrello" title="Togli dal carrello">${ICONA_CESTINO}</button>` : ''}</div>${controlloCarrello(a)}</div>`;
+}
+// Clic nei controlli del carrello dentro un elenco (Ricerca o Carrello).
 // Restituisce true se il clic riguardava il carrello (così non si apre la scheda dell'articolo).
 function clicCarrello(e, ridisegna) {
-  if (e.target.closest('.box-carrello') && !e.target.closest('[data-togli-carrello]')) return true;
-  const togli = e.target.closest('[data-togli-carrello]');
-  if (togli) { carrello.voci.delete(togli.dataset.togliCarrello); salvaCarrello(); aggiornaIconaCarrello(); ridisegna(); return true; }
-  const b = e.target.closest('[data-carrello]');
-  if (!b) return false;
-  const a = trova(b.dataset.carrello); if (!a) return true;
-  if (!nelCarrello(a.codice)) {
-    const disp = Number(a.quantita) || 0;
-    if (disp <= 0) { avviso('Articolo esaurito: non si può mettere nel carrello', true); return true; }
-    carrello.voci.set(a.codice, Math.min(1, disp));
+  const el = e.target.closest('[data-carrello], [data-meno], [data-piu], [data-togli-carrello], .contatore, .controllo-carrello, .lato-carrello.nel-carrello');
+  if (!el) return false;
+  const codice = el.dataset.carrello || el.dataset.meno || el.dataset.piu || el.dataset.togliCarrello;
+  if (!codice) return true; // clic sulla cifra o accanto ai pulsanti
+  const a = trova(codice); if (!a) return true;
+  const disp = Number(a.quantita) || 0, q = nelCarrello(codice);
+  const cambia = n => {
+    if (n <= 0) { carrello.voci.delete(codice); avviso('Tolto dal carrello'); } else carrello.voci.set(codice, n);
     salvaCarrello(); aggiornaIconaCarrello(); ridisegna();
-    avviso('Aggiunto al carrello');
-  }
-  const inp = document.querySelector(`[data-qta-carrello="${CSS.escape(a.codice)}"]`);
-  if (inp) { inp.focus(); inp.select(); }
+  };
+  if (el.dataset.togliCarrello) return cambia(0), true;
+  if (el.dataset.meno) return cambia(q <= 1 ? 0 : q - 1), true;
+  if (el.dataset.piu) { if (q < disp) cambia(Math.min(q + 1, disp)); return true; }
+  // pulsante del carrello: entra con quantità 1 (o tutta la giacenza, se è meno di 1)
+  if (disp <= 0) { avviso('Articolo esaurito: non si può mettere nel carrello', true); return true; }
+  cambia(Math.min(1, disp)); avviso('Aggiunto al carrello');
   return true;
 }
-function collegaCaselleCarrello(radice, quandoTolto) {
+// Cifra scritta a mano nel contatore
+function collegaCaselleCarrello(radice, ridisegna) {
   for (const inp of $$('[data-qta-carrello]', radice)) {
     const codice = inp.dataset.qtaCarrello, a = trova(codice);
-    const err = $(`[data-errore="${CSS.escape(codice)}"]`, radice), resta = $(`[data-resta="${CSS.escape(codice)}"]`, radice);
-    const mostraErrore = t => { err.textContent = t; inp.classList.toggle('sbagliato', !!t); };
+    const contatore = inp.closest('.contatore'), resto = $(`[data-resto="${CSS.escape(codice)}"]`, radice), piu = $('[data-piu]', contatore);
+    const segna = errato => contatore.classList.toggle('sbagliato', errato);
+    inp.onfocus = () => inp.select();
     inp.oninput = () => {
       const q = numOrNull(inp.value);
-      if (q === null) return mostraErrore('Scrivi la quantità');
-      if (Number.isNaN(q) || q < 0) return mostraErrore('Quantità non valida');
-      if (q > Number(a.quantita)) { resta.innerHTML = testoResta(a, q); return mostraErrore(`Troppi: in magazzino ce ne sono solo ${fmtNum(a.quantita)} ${a.um}`); }
-      mostraErrore('');
-      resta.innerHTML = testoResta(a, q);
-      if (q === 0) return; // si toglie all'uscita dalla casella
-      carrello.voci.set(codice, q); salvaCarrello(); aggiornaIconaCarrello();
+      if (q === null || Number.isNaN(q) || q < 0) return segna(true);
+      if (q > Number(a.quantita)) { segna(true); if (resto) resto.textContent = fmtNum(Number(a.quantita) - q); return; }
+      segna(false);
+      if (resto) resto.textContent = fmtNum(Number(a.quantita) - q);
+      if (piu) piu.disabled = q >= Number(a.quantita);
+      if (q > 0) { carrello.voci.set(codice, q); salvaCarrello(); aggiornaIconaCarrello(); }
     };
     inp.onchange = () => {
       const q = numOrNull(inp.value);
-      if (q === 0) { carrello.voci.delete(codice); salvaCarrello(); aggiornaIconaCarrello(); avviso('Tolto dal carrello'); quandoTolto(); }
+      if (q === 0) { carrello.voci.delete(codice); salvaCarrello(); aggiornaIconaCarrello(); avviso('Tolto dal carrello'); return ridisegna(); }
+      if (q === null || Number.isNaN(q) || q < 0) { avviso('Quantità non valida', true); return ridisegna(); }
+      if (q > Number(a.quantita)) { avviso(`In magazzino ce ne sono solo ${fmtNum(a.quantita)} ${a.um}`, true); return ridisegna(); }
+      ridisegna();
     };
     inp.onkeydown = e => { if (e.key === 'Enter') inp.blur(); };
   }
@@ -1337,10 +1351,10 @@ ROTTE.carrello = async () => {
     const vista = (() => { try { return localStorage.getItem('magazzino.vistaCarrello') === 'griglia' ? 'griglia' : 'lista'; } catch (e) { return 'lista'; } })();
     const arts = [...carrello.voci.keys()].map(trova).filter(Boolean);
     const voce = a => vista === 'griglia'
-      ? `<li data-codice="${esc(a.codice)}" class="${statoScorta(a)}"><img data-foto="${esc(a.foto)}" alt=""><div class="nome"><b>${esc(a.marca)}</b><br>${esc(a.modello)}<br><span class="q">${esc(a.codice)} · ${esc(a.descrizione)}</span></div>${boxCarrello(a, true)}</li>`
+      ? `<li data-codice="${esc(a.codice)}" class="${statoScorta(a)}"><img data-foto="${esc(a.foto)}" alt=""><div class="nome"><b>${esc(a.marca)}</b><br>${esc(a.modello)}<br><span class="q">${quantitaConCarrello(a)} ${esc(a.um)}</span></div><div class="fondo-cella">${controlloCarrello(a, true)}</div></li>`
       : `<li data-codice="${esc(a.codice)}" class="${statoScorta(a)} con-carrello"><img data-foto="${esc(a.foto)}" alt="">
           <div class="info"><div class="riga1">${esc(a.marca)} - ${esc(a.modello)}</div><div class="riga2">${esc(a.codice)} · ${esc(a.descrizione)}${a.dimensioni ? ` · <span class="dimensioni">${esc(a.dimensioni)}</span>` : ''}</div><div class="riga2">${esc(a.posizione)}</div></div>
-          <div class="qta">${fmtNum(a.quantita)}<small>${esc(a.um)}</small></div>${boxCarrello(a, true)}</li>`;
+          ${latoCarrello(a, true)}</li>`;
     $('#contenuto').innerHTML = `<h1>Carrello</h1>
       ${arts.length ? `<div class="barra-ricerca"><p class="nota" style="flex:1;margin:0">${arts.length} ${arts.length === 1 ? 'articolo' : 'articoli'} · operatore ${esc(S.operatore)}</p>
         <div class="segmenti vista">${[['lista', 'Lista'], ['griglia', 'Griglia']].map(([k, t]) => `<button data-vista="${k}" class="${vista === k ? 'attivo' : ''}">${t}</button>`).join('')}</div></div>
@@ -1371,7 +1385,7 @@ ROTTE.carrello = async () => {
 // Scarico di tutto il carrello sul cliente scelto: un movimento "Scarico commessa" per articolo
 async function scaricaCarrello(bottone, ridisegna) {
   const cliente = $('#k-cliente').value.trim(), lavoro = $('#k-lavoro').value.trim(), note = $('#k-note').value.trim();
-  if ($$('.box-carrello input.sbagliato').length) return avviso('Correggi le quantità segnate in rosso', true);
+  if ($$('.contatore.sbagliato').length) return avviso('Correggi le quantità segnate in rosso', true);
   if (!cliente || !lavoro) return avviso('Cliente e lavoro sono obbligatori', true);
   if (await avvisaSeCarrelloCambiato()) return ridisegna();
   const righe = [...carrello.voci].map(([codice, q]) => ({ a: trova(codice), q })).filter(x => x.a);
@@ -2327,10 +2341,7 @@ ROTTE.impostazioni = () => {
         ? `<p>Account: <b>${esc((Accesso.account && (Accesso.account.username || Accesso.account.name)) || '')}</b><br>Cartella SharePoint: <b>${esc(archivio.cartella.nome)}</b> <span class="nota">(formato dati v${FORMATO_DATI})</span></p>
            <div class="azioni"><button id="i-cartella">Collega un'altra cartella</button><button id="i-logout">Esci dall'account</button></div>`
         : `<p>Modalità sviluppo – cartella del PC${archivio.dir ? ` "${esc(archivio.dir.name)}"` : ''} <span class="nota">(formato dati v${FORMATO_DATI})</span></p>
-           <div class="azioni"><button id="i-archivio">Cambia cartella</button></div>`}</div>
-    ${admin ? `<div class="riquadro" id="prova-barra"><b>Prova barra in alto (iPad)</b> <span class="tag-admin">ADMIN</span>
-      <p class="nota">Pagine di prova per la sfumatura sopra la barra blu (R-89). Aprile dall'app installata sulla Home dell'iPad: ognuna mostra la barra in un modo diverso, senza dati. Annota quale non ha la sfumatura.</p>
-      <div class="azioni">${['Barra attuale', 'Barra fissata in cima', 'Barra che sparisce scorrendo', 'Fascia blu in cima', 'Scorrimento interno'].map((t, i) => `<a class="bottone" href="prova-barra.html?v=${i}">${i} · ${t}</a>`).join('')}</div></div>` : ''}`;
+           <div class="azioni"><button id="i-archivio">Cambia cartella</button></div>`}</div>`;
   if ($('#i-archiviati')) $('#i-archiviati').onclick = finestraArchiviati;
   if ($('#i-liste')) $('#i-liste').onclick = finestraListe;
   const salvaLegenda = async () => { await salvaImpostazioni(); mostra(); };

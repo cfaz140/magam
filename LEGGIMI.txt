@@ -1,4 +1,4 @@
-MAGAZZINO DIGITALE – VERSIONE mk1.4
+MAGAZZINO DIGITALE – VERSIONE mk1.5
 ====================================
 
 App web per l'inventario di magazzino. Gira nel browser (PC, iPhone, Android) e si
@@ -10,8 +10,6 @@ FILE
   app.js, stile.css     codice e grafica
   config.js             configurazione dell'accesso Microsoft (ID applicazione e directory)
   accedi.html           pagina di ritorno dall'accesso Microsoft
-  prova-barra.html      pagine di prova della barra in alto su iPad (dalla mk1.4, R-89):
-                        si aprono da Impostazioni (solo admin), non leggono dati
   manifest.webmanifest  nome e icone per l'installazione sulla schermata Home
   img/                  icone dell'app e scritta "Magazzino digitale"
   lib/                  librerie: ExcelJS (export) e MSAL (accesso Microsoft), licenza MIT
