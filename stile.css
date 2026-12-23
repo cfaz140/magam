@@ -263,3 +263,49 @@ body.in-home #menu { display: none; }
 #tab td.in-sospeso:hover { background: #ffe8a3; }
 .barra-sospese { border-color: #e3a008; background: #fffaf0; }
 .barra-sospese span { color: #6b4a00; }
+/* mk1.4 (R-101): carrello */
+.carrello-barra { position: relative; display: flex; align-items: center; justify-content: center; width: 38px; height: 36px; color: #fff; opacity: .45; text-decoration: none; border-radius: 6px; flex: none; -webkit-tap-highlight-color: transparent; }
+.carrello-barra svg { width: 26px; height: 26px; display: block; }
+.carrello-barra.pieno { opacity: 1; color: #ffd54a; }
+.carrello-barra.attivo { background: rgba(255,255,255,.14); }
+.carrello-barra .conta { position: absolute; top: -2px; right: -4px; background: #d64545; color: #fff; border-radius: 10px; min-width: 19px; height: 19px; padding: 0 5px; font-size: 11px; font-weight: 700; display: none; align-items: center; justify-content: center; line-height: 1; }
+.carrello-barra.pieno .conta { display: flex; }
+body.manutenzione .carrello-barra { display: none; }
+@media (max-width: 420px) { .destra { gap: 8px; } }
+@media (max-width: 360px) {
+  #barra { gap: 6px; padding-left: 10px; padding-right: 10px; }
+  .destra { gap: 4px; }
+  .carrello-barra { width: 32px; }
+  .carrello-barra svg { width: 23px; height: 23px; }
+  #stato-utente { font-size: 12px; line-height: 1.25; }
+  #stato-utente .badge-admin { display: block; width: max-content; margin: 2px 0 0 auto; padding: 1px 5px; }
+  .marchio .logo { height: 28px; }
+  .marchio.senza-logo .sottotitolo { width: 132px; }
+  .destra { flex: none; }
+}
+.btn-carrello { flex: none; width: 42px; height: 42px; padding: 0; border-radius: 50%; display: flex; align-items: center; justify-content: center; color: #1f5fa8; border-color: #b9c3d0; background: #fff; }
+.btn-carrello svg { width: 22px; height: 22px; }
+.btn-carrello.attivo { background: #2e8b57; border-color: #2e8b57; color: #fff; }
+.elenco li.con-carrello { flex-wrap: wrap; }
+.elenco li.con-carrello .box-carrello { flex-basis: 100%; }
+.griglia .btn-carrello { position: absolute; top: 6px; right: 6px; width: 38px; height: 38px; box-shadow: 0 1px 4px rgba(0,0,0,.2); }
+.griglia .box-carrello { padding: 0 10px 10px; }
+.box-carrello { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 8px 10px; margin-top: 2px; background: #eef6f1; border: 1px solid #bfdcc9; border-radius: 8px; cursor: default; font-size: 14px; }
+.griglia .box-carrello { margin: 0 8px 8px; padding: 8px; }
+.box-carrello label { margin: 0; display: flex; align-items: center; gap: 8px; color: #1d2430; font-size: 14px; }
+.box-carrello input { width: 76px; padding: 7px 8px; text-align: right; font-weight: 600; }
+.box-carrello input.sbagliato { border-color: #d64545; background: #fff3f3; }
+.box-carrello .resta { color: #4a5565; }
+.box-carrello .errore-carrello { flex-basis: 100%; color: #b42d2d; font-weight: 600; font-size: 13px; }
+.box-carrello .errore-carrello:empty { display: none; }
+.box-carrello .cestino { margin-left: auto; width: 40px; height: 40px; padding: 0; display: flex; align-items: center; justify-content: center; background: #d64545; border-color: #d64545; color: #fff; border-radius: 8px; }
+.box-carrello .cestino svg { width: 22px; height: 22px; }
+.scarico-carrello { margin-top: 14px; }
+/* mk1.4 (R-98): clienti visibili solo all'admin */
+.lista-voci.con-spunta li { gap: 10px; }
+.lista-voci .spunta-visibile { width: 22px; height: 22px; flex: none; margin: 0; accent-color: #252850; }
+.lista-voci li.solo-admin > span { color: #6b7685; }
+.lista-voci li.solo-admin .tag-admin { margin-left: 4px; }
+.griglia .box-carrello { font-size: 13px; gap: 4px 8px; }
+.griglia .box-carrello label { font-size: 13px; gap: 6px; white-space: nowrap; }
+.griglia .box-carrello input { width: 58px; padding: 6px; }

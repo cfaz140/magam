@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#252850">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="robots" content="noindex, nofollow">
+<title>Prova barra in alto</title>
+<link rel="icon" type="image/png" sizes="192x192" href="img/icona-192.png">
+<link rel="apple-touch-icon" href="img/icona-180.png">
+<!-- mk1.4 (R-89): pagina di prova per la sfumatura sopra la barra blu su iPad (app aperta dalla Home).
+     Non legge dati e non chiede accessi: mostra solo la barra in 5 varianti, testo finto da scorrere
+     e le misure dello schermo. La variante si sceglie con ?v=0…4. -->
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: -apple-system, "Segoe UI", Roboto, Arial, sans-serif; font-size: 16px; color: #1d2430; background: #f3f5f8; }
+  .barra { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 8px 14px; padding-top: max(8px, env(safe-area-inset-top)); background: #252850; color: #fff; }
+  .barra .marchio { display: flex; flex-direction: column; gap: 5px; color: #fff; text-decoration: none; }
+  .barra .marchio b { font-size: 20px; letter-spacing: .02em; }
+  .barra .marchio img { width: 186px; max-width: 45vw; opacity: .9; }
+  .barra .destra { display: flex; align-items: center; gap: 14px; font-size: 13px; }
+  .badge { background: #29abe2; padding: 2px 6px; border-radius: 4px; font-weight: 600; }
+  main { padding: 14px; max-width: 900px; margin: 0 auto; }
+  h1 { font-size: 20px; margin: 4px 0 10px; }
+  .riquadro { background: #fff; border: 1px solid #dde2ea; border-radius: 10px; padding: 12px; margin-bottom: 12px; }
+  .misure { display: grid; grid-template-columns: auto 1fr; gap: 4px 14px; font-size: 14px; }
+  .misure span { color: #4a5565; }
+  .torna { display: inline-block; padding: 10px 14px; border-radius: 8px; background: #1f5fa8; color: #fff; text-decoration: none; font-weight: 600; margin: 4px 8px 4px 0; }
+  .altra { display: inline-block; padding: 8px 12px; border-radius: 8px; border: 1px solid #b9c3d0; background: #fff; color: #1d2430; text-decoration: none; margin: 4px 6px 4px 0; font-size: 14px; }
+  .altra.attiva { background: #252850; color: #fff; border-color: #252850; }
+  p.finto { line-height: 1.55; }
+  #sonda { position: fixed; top: 0; left: 0; width: 0; height: env(safe-area-inset-top, 0px); visibility: hidden; }
+
+  /* 0 · barra attuale (come la mk1.3): barra che resta in cima scorrendo, fondo blu e fascia blu nella zona della barra di stato */
+  body.v0 { min-height: 100vh; }
+  html.v0 { background: #252850; }
+  body.v0 .barra { position: sticky; top: 0; z-index: 20; }
+  body.v0::before { content: ""; position: fixed; top: 0; left: 0; right: 0; height: env(safe-area-inset-top, 0px); background: #252850; z-index: 21; pointer-events: none; }
+
+  /* 1 · barra fissata in cima (position: fixed): la pagina scorre sotto */
+  body.v1 .barra { position: fixed; top: 0; left: 0; right: 0; z-index: 20; }
+  body.v1 main { padding-top: calc(env(safe-area-inset-top, 0px) + 90px); }
+
+  /* 2 · barra che sparisce scorrendo (fa parte della pagina) */
+  body.v2 .barra { position: static; }
+
+  /* 3 · fascia blu in cima più alta della barra di stato (copre anche l'eventuale sfumatura) */
+  html.v3 { background: #252850; }
+  body.v3 .barra { position: sticky; top: 0; z-index: 20; }
+  body.v3::before { content: ""; position: fixed; top: 0; left: 0; right: 0; height: calc(env(safe-area-inset-top, 0px) + 28px); background: #252850; z-index: 19; pointer-events: none; }
+
+  /* 4 · scorrimento interno: la pagina non scorre, scorre solo il contenuto sotto la barra */
+  html.v4, body.v4 { height: 100%; overflow: hidden; background: #252850; }
+  body.v4 { display: flex; flex-direction: column; }
+  body.v4 .barra { flex: none; }
+  body.v4 .scorre { flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch; background: #f3f5f8; }
+</style>
+</head>
+<body>
+<div id="sonda"></div>
+<header class="barra">
+  <a class="marchio" href="index.html#/impostazioni"><b class="logo-finto">▢ LOGO</b><img src="img/scritta-magazzino-digitale.svg" alt="Magazzino digitale"></a>
+  <div class="destra"><span>Prova <span class="badge">ADMIN</span></span>
+    <svg width="26" height="20" viewBox="0 0 26 20" aria-hidden="true"><rect x="0" y="0" width="26" height="3" rx="1.5" fill="#fff"/><rect x="0" y="8.5" width="26" height="3" rx="1.5" fill="#fff"/><rect x="0" y="17" width="26" height="3" rx="1.5" fill="#fff"/></svg></div>
+</header>
+<div class="scorre">
+<main>
+  <h1 id="titolo">Prova barra in alto</h1>
+  <div class="riquadro">
+    <p id="descrizione"></p>
+    <p><b>Cosa guardare:</b> la parte alta della barra blu (dove ci sono logo e tre lineette) e la zona dell'ora e della batteria. C'è la sfumatura chiara? Prova anche a scorrere la pagina e a ruotare l'iPad.</p>
+    <a class="torna" href="index.html#/impostazioni">Torna all'app</a>
+  </div>
+  <div class="riquadro"><b>Altre varianti</b><div id="varianti"></div></div>
+  <div class="riquadro"><b>Misure dello schermo</b><div class="misure" id="misure"></div></div>
+  <div id="testo"></div>
+  <div class="riquadro"><a class="torna" href="index.html#/impostazioni">Torna all'app</a></div>
+</main>
+</div>
+<script>
+  'use strict';
+  const VARIANTI = [
+    ['Barra attuale', "La barra com'è oggi nell'app (mk1.3): resta in cima mentre si scorre, con la zona della barra di stato in blu. Qui la sfumatura dovrebbe comparire come nell'app."],
+    ['Barra fissata in cima', 'La barra è fissata in cima allo schermo (position: fixed) e la pagina scorre sotto di essa.'],
+    ['Barra che sparisce scorrendo', 'La barra fa parte della pagina: scorrendo verso il basso esce dallo schermo.'],
+    ['Fascia blu in cima', 'Sopra la barra c\'è una fascia blu un po\' più alta della zona dell\'ora e della batteria, per coprire l\'eventuale sfumatura.'],
+    ['Scorrimento interno', 'La pagina non scorre: scorre solo il contenuto sotto la barra. La barra non ha nulla che le passi sotto.'],
+  ];
+  let v = Number(new URLSearchParams(location.search).get('v'));
+  if (!(v >= 0 && v < VARIANTI.length)) v = 0;
+  document.documentElement.classList.add('v' + v);
+  document.body.classList.add('v' + v);
+  document.title = 'Prova ' + v + ' · ' + VARIANTI[v][0];
+  document.getElementById('titolo').textContent = 'Prova ' + v + ' · ' + VARIANTI[v][0];
+  document.getElementById('descrizione').textContent = VARIANTI[v][1];
+  document.getElementById('varianti').innerHTML = VARIANTI.map((x, i) => `<a class="altra${i === v ? ' attiva' : ''}" href="prova-barra.html?v=${i}">${i} · ${x[0]}</a>`).join('');
+  const standalone = window.navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
+  const misure = () => {
+    const sicura = document.getElementById('sonda').getBoundingClientRect().height;
+    const righe = [
+      ['Variante', v + ' · ' + VARIANTI[v][0]],
+      ['Aperta come', standalone ? 'app dalla Home' : 'pagina del browser'],
+      ['Finestra', Math.round(innerWidth) + ' × ' + Math.round(innerHeight) + ' px'],
+      ['Schermo', screen.width + ' × ' + screen.height + ' px (densità ' + (window.devicePixelRatio || 1) + ')'],
+      ['Orientamento', innerWidth > innerHeight ? 'orizzontale' : 'verticale'],
+      ['Zona barra di stato', Math.round(sicura) + ' px'],
+      ['Altezza barra blu', Math.round(document.querySelector('.barra').getBoundingClientRect().height) + ' px'],
+      ['Sistema', (navigator.userAgent.match(/(iPad|iPhone|Android|Windows|Macintosh)[^;)]*/) || ['?'])[0]],
+    ];
+    document.getElementById('misure').innerHTML = righe.map(([k, x]) => `<span>${k}</span><b>${x}</b>`).join('');
+  };
+  // variante 1: lo spazio sotto la barra fissa è alto quanto la barra
+  const spazio = () => { if (v === 1) document.querySelector('main').style.paddingTop = (document.querySelector('.barra').getBoundingClientRect().height + 14) + 'px'; };
+  spazio(); addEventListener('resize', spazio);
+  misure(); addEventListener('resize', misure); addEventListener('orientationchange', () => setTimeout(misure, 300));
+  const finto = 'Testo di prova per far scorrere la pagina. Scorrendo, il contenuto passa sotto la barra in alto: è il momento in cui su iPad può comparire la sfumatura chiara. ';
+  document.getElementById('testo').innerHTML = Array.from({ length: 14 }, (_, i) => `<div class="riquadro"><b>Paragrafo ${i + 1}</b><p class="finto">${finto.repeat(4)}</p></div>`).join('');
+</script>
+</body>
+</html>

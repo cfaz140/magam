@@ -1,4 +1,4 @@
-/* Magazzino digitale – versione mk1.3
+/* Magazzino digitale – versione mk1.4
  * Web app senza server. I dati stanno in file JSON + foto:
  *   - modalità "cartella": in una cartella del PC (Chrome/Edge)
  *   - modalità "browser": nella memoria del browser (anche iPhone)
@@ -6,7 +6,7 @@
  */
 'use strict';
 
-const VERSIONE_APP = 'mk1.3';
+const VERSIONE_APP = 'mk1.4';
 const FORMATO_DATI = 5; // v5: più foto per articolo (fotoAltre) · v4: legenda posizioni, data produzione, archivio · v2: flag "registrato" sugli scarichi · v3: lista Clienti, stato app (manutenzione), valori grezzi nelle modifiche
 
 // ---------------------------------------------------------------- utilità
@@ -413,7 +413,7 @@ async function conflitto(cambiati = FILE_DATI) {
 // R-86 · Controllo in sottofondo (al cambio di schermata e quando si torna sull'app): la schermata
 // compare subito; se i dati sono cambiati altrove si ricaricano, ma solo nelle schermate di consultazione,
 // senza finestre aperte, campi in modifica o salvataggi in corso. Nelle altre si lascia il controllo al salvataggio.
-const ROTTE_LETTURA = ['', 'home', 'ricerca', 'tabella', 'registro', 'riordino', 'scarichi', 'articolo', 'statistiche'];
+const ROTTE_LETTURA = ['', 'home', 'ricerca', 'tabella', 'registro', 'riordino', 'scarichi', 'articolo', 'statistiche', 'carrello'];
 const rottaCorrente = () => location.hash.slice(2).split('/')[0];
 let salvataggiInCorso = 0, controlloInCorso = false;
 function puoAggiornare() {
@@ -565,6 +565,7 @@ async function scegliOperatore(obbligatorio = true) {
     <label>Operatore</label><select id="sel-op">${ops.map(o => `<option ${o === S.operatore ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select>
     <div class="azioni"><button class="primario" data-esito="ok">Continua</button>${obbligatorio ? '' : '<button data-esito="no">Annulla</button>'}</div>`);
   if (r === 'ok') { S.operatore = $('#sel-op').value; sessionStorage.setItem('magazzino.operatore', S.operatore); }
+  if (archivio && carrello.op && carrello.op !== S.operatore) { await salvaCarrelloInCorso; carrello.caricato = false; carrello.voci = new Map(); await caricaCarrello(); } // R-101: ogni operatore il suo carrello
   aggiornaBarra();
 }
 
@@ -874,13 +875,26 @@ function ordinaListe() {
   return cambiato;
 }
 const NOMI_LISTE = { um: 'UM', stato: 'Stato', posizione: 'Posizione', categoria: 'Categoria', pubblicato: 'Pubblicato', clienti: 'Clienti', operatori: 'Operatori' };
+// mk1.4 (R-97): ordine dei riquadri in "Modifica menu a tendina"
+const ORDINE_LISTE = ['clienti', 'posizione', 'categoria', 'um', 'stato', 'operatori', 'pubblicato'];
+// mk1.4 (R-98): clienti visibili solo all'admin (in impostazioni.json, clientiNascosti)
+const clienteNascosto = c => !!c && (S.imp.clientiNascosti || []).some(x => norm(x) === norm(c));
+// mk1.4 (R-96): operatore tecnico dell'importazione iniziale, visibile solo all'admin
+const OPERATORE_TECNICO = 'importazione';
+const operatoreTecnico = o => norm(o) === OPERATORE_TECNICO;
+// Movimenti che un operatore (non admin) può vedere: niente movimenti riservati, dell'importazione o di clienti nascosti
+// Clienti tra cui scegliere nello scarico (R-98: i nascosti solo per l'admin)
+const clientiScaricabili = () => (S.imp.liste.clienti || []).filter(c => isAdmin() || !clienteNascosto(c));
+const selectClienti = id => { const c = clientiScaricabili(); return c.length ? `<select id="${id}"><option value="">— scegli —</option>${c.map(x => `<option>${esc(x)}</option>`).join('')}</select>` : `<select id="${id}" disabled><option value="">Nessun cliente in elenco</option></select>`; };
+const movimentoVisibile = (m, admin = isAdmin()) => admin || (!MOVIMENTI_RISERVATI.includes(m.causale) && !operatoreTecnico(m.operatore) && !clienteNascosto(m.cliente));
 const campo = k => CAMPI.find(c => c.k === k);
 
 // Data di produzione: gg/mm/aaaa, mm/aaaa oppure aaaa. Restituisce il testo normalizzato,
 // '' se vuota, null se non valida (data impossibile o futura).
 function normalizzaDataProduzione(testo) {
-  const t = String(testo ?? '').trim().replace(/[.\-\s]/g, '/');
+  let t = String(testo ?? '').trim().replace(/[.\-\s]/g, '/');
   if (!t) return '';
+  if (/^\d{6}$|^\d{8}$/.test(t)) t = dataConBarre(t); // mk1.4 (R-102): solo cifre (es. 122026 → 12/2026)
   let g = null, m = null, a;
   let x;
   if ((x = t.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/))) { g = +x[1]; m = +x[2]; a = +x[3]; }
@@ -896,6 +910,27 @@ function normalizzaDataProduzione(testo) {
   const due = n => String(n).padStart(2, '0');
   return g !== null ? `${due(g)}/${due(m)}/${a}` : m !== null ? `${due(m)}/${a}` : String(a);
 }
+// mk1.4 (R-102): con il tastierino numerico (senza "/") la barra la mette l'app, in base al numero di cifre:
+// fino a 4 = anno; 5-6 = mm/aaaa; 7-8 = gg/mm/aaaa. Se si scrive a mano un carattere diverso da una cifra
+// (tastiera completa, incolla) il campo non viene più toccato finché non si svuota.
+function dataConBarre(cifre) {
+  const d = cifre.slice(0, 8);
+  if (d.length <= 4) return d;
+  if (d.length <= 6) return d.slice(0, 2) + '/' + d.slice(2);
+  return d.slice(0, 2) + '/' + d.slice(2, 4) + '/' + d.slice(4);
+}
+document.addEventListener('input', e => {
+  const el = e.target;
+  if (!el.matches || !el.matches('input[data-dataprod]')) return;
+  if (!el.value) { delete el.dataset.manuale; return; }
+  if (e.inputType && /Paste|Drop/.test(e.inputType)) el.dataset.manuale = '1';
+  if (e.data && /\D/.test(e.data)) el.dataset.manuale = '1';
+  if (el.dataset.manuale || /[^\d/]/.test(el.value)) return;
+  const allaFine = el.selectionStart === null || el.selectionStart === el.value.length;
+  if (!allaFine) return; // modifica a metà del testo: non si sposta nulla
+  const nuovo = dataConBarre(el.value.replace(/\D/g, ''));
+  if (nuovo !== el.value) { el.value = nuovo; try { el.setSelectionRange(nuovo.length, nuovo.length); } catch (x) { /* ignorato */ } }
+});
 // Chiave per ordinare la data di produzione (aaaa-mm-gg)
 function chiaveDataProduzione(v) {
   const p = String(v || '').split('/').reverse();
@@ -920,7 +955,7 @@ function inputCampo(c, v, id = 'f-' + c.k) {
     const extra = v && !voci.includes(v) ? [v] : [];
     return `<select id="${id}"><option value="">— scegli —</option>${ordinaVoci([...voci, ...extra]).map(o => `<option ${o === v ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select>`;
   }
-  if (c.t === 'dataprod') return `<input id="${id}" inputmode="numeric" placeholder="gg/mm/aaaa, mm/aaaa o aaaa" value="${esc(v ?? '')}">`;
+  if (c.t === 'dataprod') return `<input id="${id}" inputmode="numeric" data-dataprod autocomplete="off" placeholder="gg/mm/aaaa, mm/aaaa o aaaa" value="${esc(v ?? '')}">`;
   const tipo = (c.t === 'numero' || c.t === 'euro') ? 'inputmode="decimal"' : '';
   return `<input id="${id}" ${tipo} value="${esc(v ?? '')}">`;
 }
@@ -981,6 +1016,12 @@ function mostraLegenda() {
     <div class="azioni"><button class="primario" data-esito="ok">Chiudi</button></div>`);
 }
 function aggiornaBarra() {
+  // mk1.4 (R-101): icona del carrello nella barra in alto, accesa quando contiene almeno un articolo
+  if (!$('#apri-carrello')) {
+    $('#stato-utente').insertAdjacentHTML('beforebegin', `<a id="apri-carrello" class="carrello-barra" href="#/carrello">${ICONA_CARRELLO}<span class="conta"></span></a>`);
+  }
+  $('#apri-carrello').classList.toggle('attivo', (location.hash.slice(2).split('/')[0]) === 'carrello');
+  aggiornaIconaCarrello();
   $('#versione-app').textContent = `Magazzino digitale · versione ${VERSIONE_APP}${isAdmin() ? ' · modalità admin' : ''}`;
   $('#stato-utente').innerHTML = `${esc(S.operatore || '')} ${isAdmin() ? '<span class="badge-admin">ADMIN</span>' : ''}`;
   const corrente = location.hash.slice(2).split('/')[0] || 'home';
@@ -1093,11 +1134,13 @@ function ordinaArticoli(lista, ordine) {
 }
 
 const vistaRicerca = () => { try { return localStorage.getItem('magazzino.vista') === 'griglia' ? 'griglia' : 'lista'; } catch (e) { return 'lista'; } };
-function cellaGriglia(a) {
+function cellaGriglia(a, conCarrello = false) {
   return `<li data-codice="${esc(a.codice)}" class="${statoScorta(a)}"><img data-foto="${esc(a.foto)}" alt="">
-    <div class="nome"><b>${esc(a.marca)}</b><br>${esc(a.modello)}<br><span class="q">${fmtNum(a.quantita)} ${esc(a.um)}</span></div></li>`;
+    <div class="nome"><b>${esc(a.marca)}</b><br>${esc(a.modello)}<br><span class="q">${fmtNum(a.quantita)} ${esc(a.um)}</span></div>${conCarrello ? pulsanteCarrello(a) + (nelCarrello(a.codice) ? boxCarrello(a) : '') : ''}</li>`;
 }
-ROTTE.ricerca = () => {
+ROTTE.ricerca = async () => {
+  await caricaCarrello(); // mk1.4 (R-101)
+  if (rottaCorrente() !== 'ricerca') return;
   const L = S.imp.liste, admin = isAdmin();
   if (!admin) { filtriRicerca.vendibile = ''; filtriRicerca.pubblicato = ''; filtriRicerca.completare = false; if (/costo|valore/.test(filtriRicerca.ordine)) filtriRicerca.ordine = 'codice:1'; }
   const sel = (k, voci, etichetta) => `<select data-filtro="${k}"><option value="">${etichetta}: tutte</option>${voci.map(v => `<option ${filtriRicerca[k] === v ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select>`;
@@ -1127,9 +1170,11 @@ ROTTE.ricerca = () => {
       (!filtriRicerca.vendibile || a.vendibile === (filtriRicerca.vendibile === 'si')) &&
       (!filtriRicerca.giacenza || Number(a.quantita) > 0)), filtriRicerca.ordine);
     $('#conteggio').textContent = `${r.length} articoli su ${attivi().length}`;
-    $('#risultati').innerHTML = r.length ? r.map(vistaRicerca() === 'griglia' ? cellaGriglia : rigaArticolo).join('') : '<p class="vuoto">Nessun articolo trovato</p>';
+    $('#risultati').innerHTML = r.length ? r.map(a => vistaRicerca() === 'griglia' ? cellaGriglia(a, true) : rigaArticolo(a, true)).join('') : '<p class="vuoto">Nessun articolo trovato</p>';
     caricaImmagini($('#risultati'));
+    collegaCaselleCarrello($('#risultati'), aggiornaConScorrimento);
   };
+  const aggiornaConScorrimento = () => { const y = window.scrollY; aggiorna(); window.scrollTo(0, y); };
   $('#testo').oninput = e => { filtriRicerca.testo = e.target.value; aggiorna(); };
   $$('[data-filtro]').forEach(s => s.onchange = () => { filtriRicerca[s.dataset.filtro] = s.value; aggiorna(); });
   $('#giacenza').onchange = e => { filtriRicerca.giacenza = e.target.checked; aggiorna(); };
@@ -1137,15 +1182,222 @@ ROTTE.ricerca = () => {
   $('#ordine').onchange = e => { filtriRicerca.ordine = e.target.value; aggiorna(); };
   $('#pulisci').onclick = () => { Object.assign(filtriRicerca, { testo: '', categoria: '', posizione: '', stato: '', vendibile: '', pubblicato: '', giacenza: false, completare: false }); ROTTE.ricerca(); };
   $$('[data-vista]').forEach(b => b.onclick = () => { try { localStorage.setItem('magazzino.vista', b.dataset.vista); } catch (e) { /* ignorato */ } ROTTE.ricerca(); });
-  $('#risultati').onclick = e => { const li = e.target.closest('li[data-codice]'); if (li) vai('#/articolo/' + li.dataset.codice); };
+  $('#risultati').onclick = e => { if (clicCarrello(e, aggiornaConScorrimento)) return; const li = e.target.closest('li[data-codice]'); if (li) vai('#/articolo/' + li.dataset.codice); };
   aggiorna();
+  await avvisaSeCarrelloCambiato();
 };
-function rigaArticolo(a) {
-  return `<li data-codice="${esc(a.codice)}" class="${statoScorta(a)}"><img data-foto="${esc(a.foto)}" alt="">
+function rigaArticolo(a, conCarrello = false) {
+  return `<li data-codice="${esc(a.codice)}" class="${statoScorta(a)}${conCarrello ? ' con-carrello' : ''}"><img data-foto="${esc(a.foto)}" alt="">
     <div class="info"><div class="riga1">${esc(a.marca)} - ${esc(a.modello)}</div>
-      <div class="riga2">${esc(a.codice)} · ${esc(a.descrizione)}</div>
+      <div class="riga2">${esc(a.codice)} · ${esc(a.descrizione)}${a.dimensioni ? ` · <span class="dimensioni">${esc(a.dimensioni)}</span>` : ''}</div>
       <div class="riga2">${esc(a.posizione)} · ${esc(a.stato)}${inAllarme(a) ? ' · <span>da riacquistare</span>' : ''}</div></div>
-    <div class="qta">${fmtNum(a.quantita)}<small>${esc(a.um)}</small></div></li>`;
+    <div class="qta">${fmtNum(a.quantita)}<small>${esc(a.um)}</small></div>${conCarrello === true ? pulsanteCarrello(a) + (nelCarrello(a.codice) ? boxCarrello(a) : '') : ''}</li>`;
+}
+
+// ---------------------------------------------------------------- 2b. Carrello (mk1.4, R-101)
+// Ogni operatore ha il suo carrello, salvato in rete nel file carrelli.json della cartella dati:
+// { versione: 1, carrelli: { "<operatore>": { aggiornato, voci: [{ codice, quantita }] } } }.
+// Resta finché non viene scaricato su una commessa o svuotato. Il file non fa parte dei dati
+// dell'inventario: si scrive senza il controllo delle modifiche altrui (ogni operatore tocca solo il suo).
+const FILE_CARRELLI = 'carrelli.json';
+const carrello = { op: null, voci: new Map(), caricato: false };
+const ICONA_CARRELLO = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 3.5h2.6l2.3 11.2a1.6 1.6 0 0 0 1.6 1.3h8.4a1.6 1.6 0 0 0 1.6-1.2l1.6-6.8H6.1"/><circle cx="9.5" cy="20" r="1.4"/><circle cx="17.5" cy="20" r="1.4"/></svg>';
+const ICONA_CESTINO = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M9 7V4.5h6V7M6.5 7l1 13h9l1-13M10 11v6M14 11v6"/></svg>';
+async function leggiCarrelli() {
+  try { return (await archivio.leggiJSON(FILE_CARRELLI)) || { versione: 1, carrelli: {} }; }
+  catch (e) { console.error(e); return null; }
+}
+// Carica il carrello dell'operatore corrente (sempre, o solo se è cambiato l'operatore)
+async function caricaCarrello(forza = false) {
+  if (!archivio || !S.operatore) return;
+  if (!forza && carrello.caricato && carrello.op === S.operatore) return;
+  const f = await leggiCarrelli();
+  if (!f) { if (carrello.op !== S.operatore) { carrello.op = S.operatore; carrello.voci = new Map(); } return; }
+  const mio = (f.carrelli || {})[S.operatore];
+  carrello.op = S.operatore; carrello.caricato = true;
+  carrello.voci = new Map(((mio && mio.voci) || []).filter(v => v && v.codice && Number(v.quantita) > 0).map(v => [v.codice, Number(v.quantita)]));
+  aggiornaIconaCarrello();
+}
+// Salvataggio in rete: rilegge il file e cambia solo il carrello dell'operatore corrente
+let salvaCarrelloInCorso = Promise.resolve(), tempoCarrello = null;
+function salvaCarrello(subito = false) {
+  clearTimeout(tempoCarrello);
+  const esegui = () => {
+    salvaCarrelloInCorso = salvaCarrelloInCorso.then(async () => {
+      const op = carrello.op; if (!op) return;
+      const voci = [...carrello.voci].map(([codice, quantita]) => ({ codice, quantita }));
+      salvataggiInCorso++;
+      try {
+        const f = (await leggiCarrelli()) || { versione: 1, carrelli: {} };
+        f.carrelli = f.carrelli || {};
+        if (voci.length) f.carrelli[op] = { aggiornato: adessoISO(), voci }; else delete f.carrelli[op];
+        await archivio.scriviJSON(FILE_CARRELLI, f);
+      } catch (e) { console.error(e); avviso('Carrello non salvato in rete: controlla la connessione', true); }
+      finally { salvataggiInCorso--; }
+    });
+    return salvaCarrelloInCorso;
+  };
+  if (subito) return esegui();
+  tempoCarrello = setTimeout(esegui, 500);
+  return Promise.resolve();
+}
+const nelCarrello = codice => carrello.voci.get(codice) || 0;
+function aggiornaIconaCarrello() {
+  const b = $('#apri-carrello'); if (!b) return;
+  const n = carrello.voci.size;
+  b.classList.toggle('pieno', n > 0);
+  b.title = n ? `Carrello: ${n} ${n === 1 ? 'articolo' : 'articoli'}` : 'Carrello vuoto';
+  b.setAttribute('aria-label', b.title);
+  $('.conta', b).textContent = n || '';
+}
+// Controlla le quantità del carrello con le giacenze attuali (altri utenti possono aver scaricato nel frattempo).
+// Riduce le quantità a quelle rimaste e toglie gli articoli esauriti o archiviati; restituisce le righe cambiate.
+function riconciliaCarrello() {
+  const cambi = [];
+  for (const [codice, q] of [...carrello.voci]) {
+    const a = trova(codice);
+    const disp = a && !a.archiviato ? Math.max(0, Number(a.quantita) || 0) : 0;
+    const nome = a ? `${a.codice} · ${a.marca} ${a.modello}` : codice;
+    if (disp <= 0) { carrello.voci.delete(codice); cambi.push(`<li><b>${esc(nome)}</b>: non più disponibile, tolto dal carrello</li>`); }
+    else if (q > disp) { carrello.voci.set(codice, disp); cambi.push(`<li><b>${esc(nome)}</b>: ${fmtNum(q)} → <b>${fmtNum(disp)} ${esc(a.um)}</b> (rimasti in magazzino)</li>`); }
+  }
+  return cambi;
+}
+async function avvisaSeCarrelloCambiato() {
+  const cambi = riconciliaCarrello();
+  if (!cambi.length) return false;
+  aggiornaIconaCarrello();
+  salvaCarrello(true);
+  await modale(`<h1>Attenzione: alcuni articoli non sono più disponibili</h1>
+    <p>Nel frattempo altri utenti hanno scaricato o modificato alcuni articoli del tuo carrello. Ho aggiornato le quantità con quelle rimaste:</p>
+    <ul>${cambi.join('')}</ul>
+    <div class="azioni"><button class="primario" data-esito="ok">Ho capito</button></div>`);
+  return true;
+}
+// Casella della quantità (Ricerca e Carrello): quantità, quanto resterebbe, errore
+function boxCarrello(a, conCestino = false) {
+  const q = nelCarrello(a.codice);
+  return `<div class="box-carrello" data-box="${esc(a.codice)}">
+    <label>Nel carrello <input inputmode="decimal" data-qta-carrello="${esc(a.codice)}" value="${esc(q ? String(q).replace('.', ',') : '')}" aria-label="Quantità nel carrello"></label>
+    <span class="resta" data-resta="${esc(a.codice)}">${testoResta(a, q)}</span>
+    ${conCestino ? `<button class="cestino" data-togli-carrello="${esc(a.codice)}" aria-label="Togli dal carrello" title="Togli dal carrello">${ICONA_CESTINO}</button>` : ''}
+    <span class="errore-carrello" data-errore="${esc(a.codice)}"></span></div>`;
+}
+const testoResta = (a, q) => `Restano: <b>${fmtNum(Number(a.quantita) - (Number(q) || 0))}</b> ${esc(a.um)}`;
+const pulsanteCarrello = a => {
+  const dentro = nelCarrello(a.codice) > 0;
+  return `<button class="btn-carrello${dentro ? ' attivo' : ''}" data-carrello="${esc(a.codice)}" aria-label="${dentro ? 'Nel carrello' : 'Metti nel carrello'}" title="${dentro ? 'Nel carrello' : 'Metti nel carrello'}" ${Number(a.quantita) <= 0 && !dentro ? 'disabled' : ''}>${ICONA_CARRELLO}</button>`;
+};
+// Gestione dei clic e della scrittura nelle caselle del carrello dentro un elenco (Ricerca o Carrello).
+// Restituisce true se il clic riguardava il carrello (così non si apre la scheda dell'articolo).
+function clicCarrello(e, ridisegna) {
+  if (e.target.closest('.box-carrello') && !e.target.closest('[data-togli-carrello]')) return true;
+  const togli = e.target.closest('[data-togli-carrello]');
+  if (togli) { carrello.voci.delete(togli.dataset.togliCarrello); salvaCarrello(); aggiornaIconaCarrello(); ridisegna(); return true; }
+  const b = e.target.closest('[data-carrello]');
+  if (!b) return false;
+  const a = trova(b.dataset.carrello); if (!a) return true;
+  if (!nelCarrello(a.codice)) {
+    const disp = Number(a.quantita) || 0;
+    if (disp <= 0) { avviso('Articolo esaurito: non si può mettere nel carrello', true); return true; }
+    carrello.voci.set(a.codice, Math.min(1, disp));
+    salvaCarrello(); aggiornaIconaCarrello(); ridisegna();
+    avviso('Aggiunto al carrello');
+  }
+  const inp = document.querySelector(`[data-qta-carrello="${CSS.escape(a.codice)}"]`);
+  if (inp) { inp.focus(); inp.select(); }
+  return true;
+}
+function collegaCaselleCarrello(radice, quandoTolto) {
+  for (const inp of $$('[data-qta-carrello]', radice)) {
+    const codice = inp.dataset.qtaCarrello, a = trova(codice);
+    const err = $(`[data-errore="${CSS.escape(codice)}"]`, radice), resta = $(`[data-resta="${CSS.escape(codice)}"]`, radice);
+    const mostraErrore = t => { err.textContent = t; inp.classList.toggle('sbagliato', !!t); };
+    inp.oninput = () => {
+      const q = numOrNull(inp.value);
+      if (q === null) return mostraErrore('Scrivi la quantità');
+      if (Number.isNaN(q) || q < 0) return mostraErrore('Quantità non valida');
+      if (q > Number(a.quantita)) { resta.innerHTML = testoResta(a, q); return mostraErrore(`Troppi: in magazzino ce ne sono solo ${fmtNum(a.quantita)} ${a.um}`); }
+      mostraErrore('');
+      resta.innerHTML = testoResta(a, q);
+      if (q === 0) return; // si toglie all'uscita dalla casella
+      carrello.voci.set(codice, q); salvaCarrello(); aggiornaIconaCarrello();
+    };
+    inp.onchange = () => {
+      const q = numOrNull(inp.value);
+      if (q === 0) { carrello.voci.delete(codice); salvaCarrello(); aggiornaIconaCarrello(); avviso('Tolto dal carrello'); quandoTolto(); }
+    };
+    inp.onkeydown = e => { if (e.key === 'Enter') inp.blur(); };
+  }
+}
+
+ROTTE.carrello = async () => {
+  await caricaCarrello(true);
+  const disegna = () => {
+    const vista = (() => { try { return localStorage.getItem('magazzino.vistaCarrello') === 'griglia' ? 'griglia' : 'lista'; } catch (e) { return 'lista'; } })();
+    const arts = [...carrello.voci.keys()].map(trova).filter(Boolean);
+    const voce = a => vista === 'griglia'
+      ? `<li data-codice="${esc(a.codice)}" class="${statoScorta(a)}"><img data-foto="${esc(a.foto)}" alt=""><div class="nome"><b>${esc(a.marca)}</b><br>${esc(a.modello)}<br><span class="q">${esc(a.codice)} · ${esc(a.descrizione)}</span></div>${boxCarrello(a, true)}</li>`
+      : `<li data-codice="${esc(a.codice)}" class="${statoScorta(a)} con-carrello"><img data-foto="${esc(a.foto)}" alt="">
+          <div class="info"><div class="riga1">${esc(a.marca)} - ${esc(a.modello)}</div><div class="riga2">${esc(a.codice)} · ${esc(a.descrizione)}${a.dimensioni ? ` · <span class="dimensioni">${esc(a.dimensioni)}</span>` : ''}</div><div class="riga2">${esc(a.posizione)}</div></div>
+          <div class="qta">${fmtNum(a.quantita)}<small>${esc(a.um)}</small></div>${boxCarrello(a, true)}</li>`;
+    $('#contenuto').innerHTML = `<h1>Carrello</h1>
+      ${arts.length ? `<div class="barra-ricerca"><p class="nota" style="flex:1;margin:0">${arts.length} ${arts.length === 1 ? 'articolo' : 'articoli'} · operatore ${esc(S.operatore)}</p>
+        <div class="segmenti vista">${[['lista', 'Lista'], ['griglia', 'Griglia']].map(([k, t]) => `<button data-vista="${k}" class="${vista === k ? 'attivo' : ''}">${t}</button>`).join('')}</div></div>
+      <ul class="${vista === 'griglia' ? 'griglia' : 'elenco'} lista-carrello" id="voci-carrello">${arts.map(voce).join('')}</ul>
+      <div class="riquadro scarico-carrello">
+        <label>Cliente <span class="obbl">*</span></label>${selectClienti('k-cliente')}
+        <p class="nota">Il cliente non è nell'elenco? Chiama l'admin per farlo aggiungere.</p>
+        <label>Lavoro <span class="obbl">*</span></label><input id="k-lavoro">
+        <label>Note</label><textarea id="k-note"></textarea>
+        <p class="nota">Cliente, lavoro e note valgono per tutti gli articoli del carrello.</p>
+        <div class="azioni"><button class="scarico" id="k-scarica">Scarica tutti su commessa</button><button class="pericolo" id="k-svuota">Svuota carrello</button></div>
+      </div>` : `<p class="vuoto">Il carrello è vuoto.<br>Metti gli articoli nel carrello dalla <a href="#/ricerca">Ricerca</a>, con il pulsante del carrello.</p>`}`;
+    caricaImmagini();
+    if (!arts.length) return;
+    $$('[data-vista]').forEach(b => b.onclick = () => { try { localStorage.setItem('magazzino.vistaCarrello', b.dataset.vista); } catch (e) { /* ignorato */ } disegna(); });
+    $('#voci-carrello').onclick = e => { if (!clicCarrello(e, disegna)) { const li = e.target.closest('li[data-codice]'); if (li) vai('#/articolo/' + li.dataset.codice); } };
+    collegaCaselleCarrello($('#voci-carrello'), disegna);
+    $('#k-svuota').onclick = async () => {
+      if (!await conferma(`<h1>Svuotare il carrello?</h1><p>Tolgo tutti gli articoli (${carrello.voci.size}) dal carrello. Il magazzino non cambia.</p>`, 'Svuota')) return;
+      carrello.voci.clear(); await salvaCarrello(true); aggiornaIconaCarrello(); avviso('Carrello svuotato'); disegna();
+    };
+    $('#k-scarica').onclick = e => scaricaCarrello(e.target, disegna);
+  };
+  disegna();
+  if (await avvisaSeCarrelloCambiato()) disegna(); // prima la pagina, poi l'avviso sopra di essa
+};
+
+// Scarico di tutto il carrello sul cliente scelto: un movimento "Scarico commessa" per articolo
+async function scaricaCarrello(bottone, ridisegna) {
+  const cliente = $('#k-cliente').value.trim(), lavoro = $('#k-lavoro').value.trim(), note = $('#k-note').value.trim();
+  if ($$('.box-carrello input.sbagliato').length) return avviso('Correggi le quantità segnate in rosso', true);
+  if (!cliente || !lavoro) return avviso('Cliente e lavoro sono obbligatori', true);
+  if (await avvisaSeCarrelloCambiato()) return ridisegna();
+  const righe = [...carrello.voci].map(([codice, q]) => ({ a: trova(codice), q })).filter(x => x.a);
+  if (!righe.length) return avviso('Il carrello è vuoto', true);
+  for (const { a, q } of righe) if (!(q > 0) || q > Number(a.quantita)) return avviso(`Quantità non valida per ${a.codice}`, true);
+  const ok = await conferma(`<h1>Scaricare tutto il carrello?</h1>
+    <p>Cliente: <b>${esc(cliente)}</b><br>Lavoro: <b>${esc(lavoro)}</b>${note ? `<br>Note: ${esc(note)}` : ''}</p>
+    <div class="contenitore-tabella"><table><thead><tr><th>Articolo</th><th class="num">Scarico</th><th class="num">Restano</th></tr></thead><tbody>
+    ${righe.map(({ a, q }) => `<tr><td>${esc(a.codice)} · ${esc(a.marca)} ${esc(a.modello)}</td><td class="num">${fmtNum(q)} ${esc(a.um)}</td><td class="num">${fmtNum(Number(a.quantita) - q)}</td></tr>`).join('')}
+    </tbody></table></div><p class="nota">Operatore: ${esc(S.operatore)} · ${righe.length} ${righe.length === 1 ? 'movimento' : 'movimenti'} di scarico</p>`, 'Scarica tutti');
+  if (!ok) return;
+  bottone.disabled = true;
+  try {
+    for (const { a, q } of righe) {
+      const dopo = Number(a.quantita) - q;
+      a.quantita = dopo; a.modificato = oggiISO();
+      nuovoMovimento(a, { causale: 'Scarico commessa', quantita: -q, giacenzaDopo: dopo, cliente, lavoro, note, registrato: false, registratoIl: null, costoUnit: a.costo ?? null, valoreUnit: a.valore ?? null });
+    }
+    await salvaInventario(); await salvaMovimenti();
+    carrello.voci.clear(); await salvaCarrello(true); aggiornaIconaCarrello();
+    avviso(`Scaricati ${righe.length} articoli su ${cliente}`);
+    vai('#/ricerca');
+  } catch (err) {
+    bottone.disabled = false;
+    if (!err.gestito && !err.manutenzione) { console.error(err); avviso('Errore nello scarico: ' + err.message, true); }
+  }
 }
 
 // ---------------------------------------------------------------- 3. Scheda articolo
@@ -1156,7 +1408,7 @@ ROTTE.articolo = async codice => {
   if (a.archiviato && !admin) { $('#contenuto').innerHTML = '<p class="vuoto">Articolo non più disponibile</p>'; return; }
   const vuoto = v => (v === null || v === undefined || v === '') ? '/' : v;
   const righe = CAMPI.filter(c => !c.admin || admin).map(c => `<dt>${esc(c.l.replace(' (€)', ''))}</dt><dd>${esc(c.t === 'sino' ? valoreLeggibile(c, a[c.k]) : vuoto(a[c.k] === null || a[c.k] === undefined || a[c.k] === '' ? '' : valoreLeggibile(c, a[c.k])))}</dd>`).join('');
-  const movs = S.movimenti.filter(m => m.codice === a.codice && (admin || !MOVIMENTI_RISERVATI.includes(m.causale))).slice(-8).reverse();
+  const movs = S.movimenti.filter(m => m.codice === a.codice && movimentoVisibile(m, admin)).slice(-8).reverse();
   $('#contenuto').innerHTML = `
     <h1>${esc(a.codice)} · ${esc(a.modello)}</h1>
     <p class="nota" style="margin-top:-8px">${esc(a.marca)} · ${esc(a.descrizione)}</p>
@@ -1458,7 +1710,7 @@ function formMovimento(a, tipo) {
   const campiExtra = {
     scarico: `<label>Quantità da scaricare <span class="obbl">*</span></label><input id="m-qta" inputmode="decimal">
       <label>Cliente <span class="obbl">*</span></label>
-      ${(S.imp.liste.clienti || []).length ? `<select id="m-cliente"><option value="">— scegli —</option>${S.imp.liste.clienti.map(c => `<option>${esc(c)}</option>`).join('')}</select>` : '<select id="m-cliente" disabled><option value="">Nessun cliente in elenco</option></select>'}
+      ${selectClienti('m-cliente')}
       <p class="nota">Il cliente non è nell'elenco? Chiama l'admin per farlo aggiungere.</p>
       <label>Lavoro <span class="obbl">*</span></label><input id="m-lavoro">
       <label>Note</label><textarea id="m-note"></textarea>`,
@@ -1645,23 +1897,26 @@ ROTTE.tabella = () => {
   };
 };
 
-// R-80 · modifica di Posizione, Pubblicato e Categoria su più articoli insieme
-const CAMPI_MULTIPLI = ['posizione', 'pubblicato', 'categoria'];
+// R-80 · modifica di più articoli insieme: Posizione, Categoria, Vend (mk1.4, R-103) e Pubblicato
+const CAMPI_MULTIPLI = ['posizione', 'categoria', 'vendibile', 'pubblicato'];
 async function modificaSelezionati(lista) {
   if (!lista.length) return;
+  const opzioni = k => campo(k).t === 'sino' ? [['1', 'Sì'], ['0', 'No']] : (S.imp.liste[k] || []).map(v => [v, v]);
   const r = await modale(`<h1>Modifica ${lista.length} articoli</h1>
     <p class="nota">Scegli solo i campi da cambiare; gli altri restano come sono.</p>
-    ${CAMPI_MULTIPLI.map(k => { const c = campo(k); return `<label>${esc(c.l)}</label><select id="multi-${k}"><option value="">— non cambiare —</option>${(S.imp.liste[k] || []).map(v => `<option>${esc(v)}</option>`).join('')}</select>`; }).join('')}
+    ${CAMPI_MULTIPLI.map(k => { const c = campo(k); return `<label>${esc(c.l)}</label><select id="multi-${k}"><option value="">— non cambiare —</option>${opzioni(k).map(([v, t]) => `<option value="${esc(v)}">${esc(t)}</option>`).join('')}</select>`; }).join('')}
     <div class="azioni"><button class="primario" data-esito="ok">Continua</button><button data-esito="no">Annulla</button></div>`);
-  const nuovi = Object.fromEntries(CAMPI_MULTIPLI.map(k => [k, $('#multi-' + k).value]).filter(([, v]) => v));
+  const nuovi = Object.fromEntries(CAMPI_MULTIPLI.map(k => [k, $('#multi-' + k).value]).filter(([, v]) => v)
+    .map(([k, v]) => [k, campo(k).t === 'sino' ? v === '1' : v]));
   if (r !== 'ok') return;
   if (!Object.keys(nuovi).length) return avviso('Nessun campo scelto', true);
   const cambi = lista.flatMap(a => Object.entries(nuovi).filter(([k, v]) => a[k] !== v).map(([k, v]) => ({ a, k, v })));
   if (!cambi.length) return avviso('Gli articoli selezionati hanno già questi valori');
-  const testo = Object.entries(nuovi).map(([k, v]) => `<li>${esc(campo(k).l)} → <b>${esc(v)}</b></li>`).join('');
+  const leggibile = (k, v) => campo(k).t === 'sino' ? valoreLeggibile(campo(k), v) : (v ?? '');
+  const testo = Object.entries(nuovi).map(([k, v]) => `<li>${esc(campo(k).l)} → <b>${esc(leggibile(k, v))}</b></li>`).join('');
   if (!await conferma(`<h1>Confermi?</h1><ul>${testo}</ul><p>Su ${new Set(cambi.map(x => x.a.codice)).size} articoli (${cambi.length} modifiche). Ogni modifica viene registrata nel Registro movimenti.</p>`, 'Applica')) return;
   for (const { a, k, v } of cambi) {
-    nuovoMovimento(a, { causale: 'Modifica dati', campo: k, prima: a[k] ?? '', dopo: v, primaV: a[k] ?? null, dopoV: v, note: 'Modifica multipla' });
+    nuovoMovimento(a, { causale: 'Modifica dati', campo: k, prima: leggibile(k, a[k]), dopo: leggibile(k, v), primaV: a[k] ?? null, dopoV: v, note: 'Modifica multipla' });
     a[k] = v; a.modificato = oggiISO();
   }
   await salvaInventario(); await salvaMovimenti();
@@ -1793,6 +2048,16 @@ async function uscitaDallaTabella() {
 }
 window.addEventListener('beforeunload', e => { if (ciSonoSospese()) { e.preventDefault(); e.returnValue = ''; } });
 
+// mk1.4 (R-99): pezzi in "pz" sommati; ogni articolo con un'altra UM e quantità > 0 conta 1
+function totalePezzi(inv) {
+  let pz = 0, altri = 0;
+  for (const a of inv) {
+    const q = Number(a.quantita) || 0;
+    if (q <= 0) continue;
+    if (norm(a.um) === 'pz') pz += q; else altri++;
+  }
+  return { pz, altri, totale: pz + altri };
+}
 function mostraStatistiche() {
   const inv = attivi();
   const conCosto = inv.filter(a => a.costo !== null && a.costo !== undefined);
@@ -1800,12 +2065,15 @@ function mostraStatistiche() {
   const costo = conCosto.reduce((t, a) => t + Number(a.costo) * Number(a.quantita), 0);
   const valore = conValore.reduce((t, a) => t + Number(a.valore) * Number(a.quantita), 0);
   const senza = (n, cosa) => n ? `<p class="nota">${n === 1 ? '1 articolo' : n + ' articoli'} senza ${cosa} non ${n === 1 ? 'è conteggiato' : 'sono conteggiati'}.</p>` : '';
+  const pezzi = totalePezzi(inv);
   modale(`<h1>Statistiche</h1>
     <div class="statistiche">
       <span>Numero articoli</span><b id="st-articoli">${inv.length}</b>
+      <span>Numero totale di pezzi</span><b id="st-pezzi">${fmtNum(pezzi.totale)}</b>
       <span>Costo acquisto complessivo</span><b id="st-costo">${fmtEuro(costo)}</b>
       <span>Valore complessivo</span><b id="st-valore">${fmtEuro(valore)}</b>
     </div>
+    <p class="nota">Pezzi: ${fmtNum(pezzi.pz)} pz${pezzi.altri ? ` + ${pezzi.altri === 1 ? '1 articolo' : pezzi.altri + ' articoli'} con altra unità di misura (conta 1 ciascuno, se in giacenza)` : ''}.</p>
     <p class="nota">Costo e valore complessivi = somma di (prezzo unitario × quantità in giacenza) su tutto l'inventario.</p>
     ${senza(inv.length - conCosto.length, 'costo')}${senza(inv.length - conValore.length, 'valore')}
     <div class="azioni"><button class="primario" data-esito="ok">Chiudi</button></div>`);
@@ -1932,10 +2200,12 @@ ROTTE.registro = () => {
   const admin = isAdmin();
   const causali = ['Carico', 'Scarico commessa', 'Smaltimento', 'Rettifica', ...(admin ? MOVIMENTI_RISERVATI : [])];
   if (!causali.includes(filtriRegistro.causale)) filtriRegistro.causale = '';
-  const visibili = S.movimenti.filter(m => admin || !MOVIMENTI_RISERVATI.includes(m.causale));
+  const visibili = S.movimenti.filter(m => movimentoVisibile(m, admin)); // mk1.4: R-96 e R-98
   const unici = valori => { const v = new Map(); for (const x of valori) if (x && !v.has(norm(x))) v.set(norm(x), x); return ordinaVoci([...v.values()]); };
-  const clienti = unici([...(S.imp.liste.clienti || []), ...visibili.map(m => m.cliente)]);
-  const operatori = unici([...(S.imp.liste.operatori || []), ...visibili.map(m => m.operatore)]);
+  const clienti = unici([...(S.imp.liste.clienti || []), ...visibili.map(m => m.cliente)]).filter(c => admin || !clienteNascosto(c));
+  const operatori = unici([...(S.imp.liste.operatori || []), ...visibili.map(m => m.operatore)]).filter(o => admin || !operatoreTecnico(o));
+  if (!admin && clienteNascosto(filtriRegistro.cliente)) filtriRegistro.cliente = '';
+  if (!admin && operatoreTecnico(filtriRegistro.operatore)) filtriRegistro.operatore = '';
   const opz = (voci, scelto) => voci.map(v => `<option ${norm(v) === norm(scelto) ? 'selected' : ''}>${esc(v)}</option>`).join('');
   $('#contenuto').innerHTML = `<h1>Registro movimenti</h1>
     <div class="filtri">
@@ -2047,7 +2317,7 @@ ROTTE.impostazioni = () => {
       <div class="azioni"><button id="i-export">Esporta in Excel</button></div></div>` : ''}
     ${admin ? `<div class="riquadro"><b>Articoli archiviati</b> <span class="nota">(${S.articoli.filter(a => a.archiviato).length})</span>
       <div class="azioni"><button id="i-archiviati">Articoli archiviati</button></div></div>
-    <div class="riquadro"><b>Menu a tendina</b> <span class="nota">(UM, Stato, Posizione, Categoria, Pubblicato, Clienti, Operatori)</span>
+    <div class="riquadro"><b>Menu a tendina</b> <span class="nota">(${ORDINE_LISTE.map(k => NOMI_LISTE[k]).join(', ')})</span>
       <div class="azioni"><button id="i-liste">Modifica menu a tendina</button></div></div>` : ''}
     ${admin ? `<div class="riquadro"><b>Legenda posizioni</b>
       <ul class="lista-voci">${Object.keys(S.imp.legendaPosizioni || {}).sort((a, b) => a.localeCompare(b, 'it')).map(k => `<li><span><b>${esc(k)}</b> = ${esc(S.imp.legendaPosizioni[k])}</span><button data-leg-modifica="${esc(k)}">Modifica</button><button class="pericolo" data-leg-elimina="${esc(k)}">Elimina</button></li>`).join('')}</ul>
@@ -2057,7 +2327,10 @@ ROTTE.impostazioni = () => {
         ? `<p>Account: <b>${esc((Accesso.account && (Accesso.account.username || Accesso.account.name)) || '')}</b><br>Cartella SharePoint: <b>${esc(archivio.cartella.nome)}</b> <span class="nota">(formato dati v${FORMATO_DATI})</span></p>
            <div class="azioni"><button id="i-cartella">Collega un'altra cartella</button><button id="i-logout">Esci dall'account</button></div>`
         : `<p>Modalità sviluppo – cartella del PC${archivio.dir ? ` "${esc(archivio.dir.name)}"` : ''} <span class="nota">(formato dati v${FORMATO_DATI})</span></p>
-           <div class="azioni"><button id="i-archivio">Cambia cartella</button></div>`}</div>`;
+           <div class="azioni"><button id="i-archivio">Cambia cartella</button></div>`}</div>
+    ${admin ? `<div class="riquadro" id="prova-barra"><b>Prova barra in alto (iPad)</b> <span class="tag-admin">ADMIN</span>
+      <p class="nota">Pagine di prova per la sfumatura sopra la barra blu (R-89). Aprile dall'app installata sulla Home dell'iPad: ognuna mostra la barra in un modo diverso, senza dati. Annota quale non ha la sfumatura.</p>
+      <div class="azioni">${['Barra attuale', 'Barra fissata in cima', 'Barra che sparisce scorrendo', 'Fascia blu in cima', 'Scorrimento interno'].map((t, i) => `<a class="bottone" href="prova-barra.html?v=${i}">${i} · ${t}</a>`).join('')}</div></div>` : ''}`;
   if ($('#i-archiviati')) $('#i-archiviati').onclick = finestraArchiviati;
   if ($('#i-liste')) $('#i-liste').onclick = finestraListe;
   const salvaLegenda = async () => { await salvaImpostazioni(); mostra(); };
@@ -2142,9 +2415,23 @@ function finestraArchiviati() {
 
 function finestraListe() {
   apriFinestra('Modifica menu a tendina', (box, ridisegna) => {
-    box.innerHTML = `${Object.keys(NOMI_LISTE).map(k => `<div class="riquadro"><b>${NOMI_LISTE[k]}</b>
-      <ul class="lista-voci">${(S.imp.liste[k] || []).map((v, i) => `<li><span>${esc(v)}</span><button data-rinomina="${k}" data-i="${i}">Rinomina</button><button class="pericolo" data-elimina="${k}" data-i="${i}">Elimina</button></li>`).join('')}</ul>
+    // mk1.4 (R-98): per i clienti, spunta "visibile a tutti" (senza spunta: solo admin)
+    const voce = (k, v, i) => {
+      const nascosto = k === 'clienti' && clienteNascosto(v);
+      const spunta = k === 'clienti' ? `<input type="checkbox" class="spunta-visibile" data-visibile="${i}" ${nascosto ? '' : 'checked'} aria-label="${esc(v)} visibile a tutti" title="Visibile a tutti">` : '';
+      return `<li class="${nascosto ? 'solo-admin' : ''}">${spunta}<span>${esc(v)}${nascosto ? ' <span class="tag-admin">ADMIN</span>' : ''}</span><button data-rinomina="${k}" data-i="${i}">Rinomina</button><button class="pericolo" data-elimina="${k}" data-i="${i}">Elimina</button></li>`;
+    };
+    box.innerHTML = `${ORDINE_LISTE.map(k => `<div class="riquadro"><b>${NOMI_LISTE[k]}</b>
+      ${k === 'clienti' ? '<p class="nota">✓ = visibile a tutti. Senza spunta il cliente si vede <b>solo in modalità admin</b> (scarichi, filtri e Registro).</p>' : ''}
+      <ul class="lista-voci${k === 'clienti' ? ' con-spunta' : ''}">${(S.imp.liste[k] || []).map((v, i) => voce(k, v, i)).join('')}</ul>
       <div class="aggiungi"><input data-nuova="${k}" placeholder="Nuova voce"><button data-aggiungi="${k}">Aggiungi</button></div></div>`).join('')}`;
+  $$('#finestra [data-visibile]').forEach(cb => cb.onchange = async () => {
+    const v = S.imp.liste.clienti[Number(cb.dataset.visibile)];
+    const n = (S.imp.clientiNascosti || []).filter(x => x !== v);
+    if (!cb.checked) n.push(v);
+    S.imp.clientiNascosti = n;
+    await salvaImpostazioni(); avviso(cb.checked ? `"${v}" visibile a tutti` : `"${v}" visibile solo all'admin`); ridisegna();
+  });
   $$('#finestra [data-aggiungi]').forEach(b => b.onclick = async () => {
     const k = b.dataset.aggiungi, inp = $(`#finestra [data-nuova="${k}"]`), v = inp.value.trim();
     if (!v) return;
@@ -2161,8 +2448,19 @@ function finestraListe() {
     if (S.imp.liste[k].some((x, j) => j !== i && norm(x) === norm(nuovo))) return avviso('Voce già presente', true);
     S.imp.liste[k][i] = nuovo;
     let n = 0, nm = 0;
-    if (k === 'clienti') { for (const m of S.movimenti) if (m.cliente === vecchio) { m.cliente = nuovo; nm++; } }
-    else if (k === 'operatori') { for (const m of S.movimenti) if (m.operatore === vecchio) { m.operatore = nuovo; nm++; } if (S.operatore === vecchio) { S.operatore = nuovo; sessionStorage.setItem('magazzino.operatore', nuovo); } }
+    if (k === 'clienti') {
+      for (const m of S.movimenti) if (m.cliente === vecchio) { m.cliente = nuovo; nm++; }
+      if (S.imp.clientiNascosti) S.imp.clientiNascosti = S.imp.clientiNascosti.map(x => x === vecchio ? nuovo : x); // R-98
+    }
+    else if (k === 'operatori') {
+      for (const m of S.movimenti) if (m.operatore === vecchio) { m.operatore = nuovo; nm++; }
+      if (S.operatore === vecchio) { S.operatore = nuovo; sessionStorage.setItem('magazzino.operatore', nuovo); }
+      // R-101: il carrello segue l'operatore rinominato
+      await salvaCarrelloInCorso;
+      const f = await leggiCarrelli();
+      if (f && f.carrelli && f.carrelli[vecchio]) { f.carrelli[nuovo] = f.carrelli[vecchio]; delete f.carrelli[vecchio]; try { await archivio.scriviJSON(FILE_CARRELLI, f); } catch (e) { console.error(e); } }
+      if (carrello.op === vecchio) carrello.op = nuovo;
+    }
     else for (const a of S.articoli) if (a[k] === vecchio) { a[k] = nuovo; n++; }
     await salvaImpostazioni(); if (n) await salvaInventario(); if (nm) await salvaMovimenti();
     avviso(`Voce rinominata${n ? `, ${n} articoli aggiornati` : ''}${nm ? `, ${nm} movimenti aggiornati` : ''}`); ridisegna();
@@ -2173,7 +2471,9 @@ function finestraListe() {
     if (usati) return avviso(`"${v}" è usata da ${usati} ${k === 'clienti' ? 'scarichi' : 'articoli'}: non si può eliminare`, true);
     if (k === 'operatori' && S.imp.liste.operatori.length === 1) return avviso('Serve almeno un operatore', true);
     if (!await conferma(`<h1>Eliminare "${esc(v)}"?</h1>`, 'Elimina')) return;
-    S.imp.liste[k].splice(i, 1); await salvaImpostazioni(); avviso('Voce eliminata'); ridisegna();
+    S.imp.liste[k].splice(i, 1);
+    if (k === 'clienti' && S.imp.clientiNascosti) S.imp.clientiNascosti = S.imp.clientiNascosti.filter(x => x !== v); // R-98
+    await salvaImpostazioni(); avviso('Voce eliminata'); ridisegna();
   });
   });
 }
@@ -2375,6 +2675,7 @@ async function dopoAvvio() {
   S.operatore = sessionStorage.getItem('magazzino.operatore');
   if (appSospesa() && !isAdmin()) return mostraManutenzione();
   if (!S.operatore || !(S.imp.liste.operatori || []).includes(S.operatore)) await scegliOperatore(true);
+  caricaCarrello().catch(e => console.error(e)); // mk1.4 (R-101)
   if (location.hash !== '#/home') location.hash = '#/home'; else mostra();
 }
 
